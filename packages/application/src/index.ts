@@ -342,12 +342,18 @@ export interface VariableNodeInspection {
   stale: boolean;
   outOfRange: boolean;
   updatedAt?: string;
+  enumLabels?: Record<string, string>;
 }
 
 export interface TrendPoint {
   timestamp: string;
+  timestampSource: "source" | "server" | "receipt";
   value: TransportValue;
+  enumLabel?: string;
   status: OpcUaStatusCode;
+  chartEligible: boolean;
+  chartValue?: number;
+  gapBefore: boolean;
 }
 
 export interface SearchCandidate {
@@ -484,6 +490,8 @@ function variableDataType(value: unknown): OpcUaDataType | undefined {
   const match = /^(?:ns=0;)?i=(\d+)$/.exec(String(value));
   return match ? standardDataTypes[Number(match[1])] : undefined;
 }
+
+const chartNumericTypes: OpcUaDataType[] = ["SByte", "Byte", "Int16", "UInt16", "Int32", "UInt32", "Float", "Double"];
 
 const SNAPSHOT_INSPECTION_LIMIT = 100;
 const SNAPSHOT_TREND_NODE_LIMIT = 100;
@@ -665,7 +673,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
   });
   let transition = Promise.resolve();
   const indexed = new Map<string, SearchCandidate>();
-  const subscriptions = new Map<string, OpcUaSubscription>();
+  const subscriptions = new Map<string, { subscription?: OpcUaSubscription }>();
   const trendPoints = new Map<string, TrendPoint[]>();
   let browseRequests = 0;
   const shallowBrowseQueue: string[] = [];
@@ -736,7 +744,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
   const unsubscribeAll = async (): Promise<void> => {
     const activeSubscriptions = [...subscriptions.values()];
     subscriptions.clear();
-    await Promise.all(activeSubscriptions.map((subscription) => subscription.unsubscribe().catch(() => undefined)));
+    await Promise.all(activeSubscriptions.map((entry) => entry.subscription?.unsubscribe().catch(() => undefined)));
   };
 
   const resetSessionState = (seedBrowseQueue = false): void => {
@@ -1065,6 +1073,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
     inspectVariable: async (nodeId, metadata) => {
       const currentSession = requireSession();
       const generation = state.connection.connectionGeneration;
+      let resolvedEnumLabels: Record<string, string> | undefined;
       if (metadata === undefined) {
         const attributes = await facade.read([
           { nodeId, attributeId: 2 },
@@ -1097,8 +1106,11 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
         }
         if (!isCurrentSession(currentSession, generation))
           throw new ApplicationError("connection_required", "The OPC UA connection changed during inspection.");
-        const properties = browseResult.references.filter((candidate) =>
-          ["EURange", "EngineeringUnits"].includes(candidate.browseName.name ?? ""),
+        const properties = browseResult.references.filter(
+          (candidate) =>
+            ["EURange", "EngineeringUnits"].includes(candidate.browseName.name ?? "") ||
+            (candidate.browseName.namespaceIndex === 0 &&
+              ["EnumStrings", "EnumValues"].includes(candidate.browseName.name ?? "")),
         );
         const propertyValues = properties.length
           ? await facade.read(properties.map((property) => ({ nodeId: property.nodeId })))
@@ -1122,6 +1134,37 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
           typeof unitsObject?.displayName === "object" && unitsObject.displayName !== null
             ? (unitsObject.displayName as Record<string, unknown>)
             : undefined;
+        const enumLabels: Record<string, string> = {};
+        for (const [index, property] of properties.entries()) {
+          const dataValue = readValues[index]?.dataValue;
+          const variant = dataValue?.value;
+          if (dataValue?.status.value !== 0 || variant?.arrayType !== "Array" || !Array.isArray(variant.value))
+            continue;
+          if (property.browseName.name === "EnumStrings" && variant.dataType === "LocalizedText") {
+            variant.value.forEach((item, code) => {
+              if (item && typeof item === "object" && !Array.isArray(item) && typeof item.text === "string")
+                enumLabels[String(code)] = item.text;
+            });
+          }
+          if (property.browseName.name === "EnumValues" && variant.dataType === "ExtensionObject") {
+            variant.value.forEach((item) => {
+              if (!item || typeof item !== "object" || Array.isArray(item)) return;
+              const label = item.displayName;
+              const code = item.value;
+              if (
+                ((typeof code === "string" && /^-?(0|[1-9]\d*)$/.test(code)) ||
+                  (typeof code === "number" && Number.isSafeInteger(code))) &&
+                label &&
+                typeof label === "object" &&
+                !Array.isArray(label) &&
+                typeof label.text === "string"
+              )
+                enumLabels[String(code)] = label.text;
+            });
+          }
+        }
+        if (properties.some((property) => ["EnumStrings", "EnumValues"].includes(property.browseName.name ?? "")))
+          resolvedEnumLabels = enumLabels;
         const valueRank = attributeValue(15);
         const arrayDimensions = attributeValue(16);
         const dataType = variableDataType(attributeValue(14));
@@ -1161,6 +1204,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
         stale: false,
         outOfRange: isOutOfRange(value.value, resolvedMetadata.range),
         updatedAt: dependencies.clock.now().toISOString(),
+        ...(resolvedEnumLabels ? { enumLabels: resolvedEnumLabels } : {}),
       };
       if (session === currentSession && state.connection.connectionGeneration === generation) {
         update((current) => {
@@ -1207,43 +1251,91 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
       if (subscriptions.has(nodeId)) return;
       const currentSession = requireSession();
       const generation = state.connection.connectionGeneration;
-      const subscription = await currentSession.subscribe({ nodeId }, (value) => {
-        if (session !== currentSession || state.connection.connectionGeneration !== generation) return;
-        const timestamp = value.sourceTimestamp ?? value.serverTimestamp ?? dependencies.clock.now().toISOString();
-        const point: TrendPoint = { timestamp, value: value.value?.value ?? null, status: value.status };
-        const points = [...(trendPoints.get(nodeId) ?? []), point].slice(-config.trendPointLimit);
-        if (!trendPoints.has(nodeId) && trendPoints.size >= SNAPSHOT_TREND_NODE_LIMIT) {
-          const oldestUnwatchedNode = [...trendPoints.keys()].find(
-            (trendedNodeId) => !state.watchlist.includes(trendedNodeId),
-          );
-          trendPoints.delete(oldestUnwatchedNode ?? trendPoints.keys().next().value!);
-        }
-        trendPoints.set(nodeId, points);
-        update((current) => {
-          const previous = current.inspections[nodeId];
-          const outOfRange = isOutOfRange(value.value, previous?.metadata?.range);
-          return {
-            ...current,
-            inspections: previous
-              ? {
-                  ...current.inspections,
-                  [nodeId]: { ...previous, value, stale: false, outOfRange, updatedAt: timestamp },
-                }
-              : current.inspections,
-            trends: Object.fromEntries(trendPoints),
+      const entry: { subscription?: OpcUaSubscription } = {};
+      subscriptions.set(nodeId, entry);
+      try {
+        const declared = await safeRead(currentSession, generation, () =>
+          currentSession.read({ nodeId, attributeId: 14 }),
+        ).catch(() => undefined);
+        if (subscriptions.get(nodeId) !== entry || !isCurrentSession(currentSession, generation)) return;
+        const declaredValue = declared?.dataValue.value;
+        const declaredType =
+          declared?.dataValue.status.value === 0 &&
+          declaredValue?.dataType === "NodeId" &&
+          declaredValue.arrayType === "Scalar"
+            ? variableDataType(declaredValue.value)
+            : undefined;
+        let first = true;
+        const subscription = await currentSession.subscribe({ nodeId }, (value) => {
+          if (subscriptions.get(nodeId) !== entry || !isCurrentSession(currentSession, generation)) return;
+          const timestampSource = value.sourceTimestamp ? "source" : value.serverTimestamp ? "server" : "receipt";
+          const timestamp = value.sourceTimestamp || value.serverTimestamp || dependencies.clock.now().toISOString();
+          const variant = value.value;
+          const enumLabels = state.inspections[nodeId]?.enumLabels;
+          const chartValue =
+            !enumLabels &&
+            declaredType &&
+            chartNumericTypes.includes(declaredType) &&
+            variant?.dataType === declaredType &&
+            variant.arrayType === "Scalar" &&
+            typeof variant.value === "number" &&
+            Number.isFinite(variant.value) &&
+            value.status.value >>> 30 === 0
+              ? variant.value
+              : null;
+          const previousPoint = trendPoints.get(nodeId)?.at(-1);
+          const enumLabel =
+            typeof variant?.value === "number" && variant.arrayType === "Scalar"
+              ? enumLabels?.[String(variant.value)]
+              : undefined;
+          const point: TrendPoint = {
+            timestamp,
+            timestampSource,
+            value: variant?.value ?? null,
+            ...(enumLabel === undefined ? {} : { enumLabel }),
+            status: value.status,
+            chartEligible: chartValue !== null,
+            ...(chartValue === null ? {} : { chartValue }),
+            gapBefore: first || previousPoint?.chartEligible !== true,
           };
-        }, "trend-changed");
-      });
-      if (session !== currentSession || state.connection.connectionGeneration !== generation) {
-        await subscription.unsubscribe().catch(() => undefined);
-        return;
+          first = false;
+          const points = [...(trendPoints.get(nodeId) ?? []), point].slice(-config.trendPointLimit);
+          if (!trendPoints.has(nodeId) && trendPoints.size >= SNAPSHOT_TREND_NODE_LIMIT) {
+            const oldestUnwatchedNode = [...trendPoints.keys()].find(
+              (trendedNodeId) => !state.watchlist.includes(trendedNodeId),
+            );
+            trendPoints.delete(oldestUnwatchedNode ?? trendPoints.keys().next().value!);
+          }
+          trendPoints.set(nodeId, points);
+          update((current) => {
+            const previous = current.inspections[nodeId];
+            const outOfRange = isOutOfRange(value.value, previous?.metadata?.range);
+            return {
+              ...current,
+              inspections: previous
+                ? {
+                    ...current.inspections,
+                    [nodeId]: { ...previous, value, stale: false, outOfRange, updatedAt: timestamp },
+                  }
+                : current.inspections,
+              trends: Object.fromEntries(trendPoints),
+            };
+          }, "trend-changed");
+        });
+        if (subscriptions.get(nodeId) !== entry || !isCurrentSession(currentSession, generation)) {
+          await subscription.unsubscribe().catch(() => undefined);
+          return;
+        }
+        entry.subscription = subscription;
+      } catch (error) {
+        if (subscriptions.get(nodeId) === entry) subscriptions.delete(nodeId);
+        throw error;
       }
-      subscriptions.set(nodeId, subscription);
     },
     unsubscribe: async (nodeId) => {
-      const subscription = subscriptions.get(nodeId);
+      const entry = subscriptions.get(nodeId);
       subscriptions.delete(nodeId);
-      await subscription?.unsubscribe();
+      await entry?.subscription?.unsubscribe();
     },
     getTrend: (nodeId) => [...(trendPoints.get(nodeId) ?? [])],
     inspectMethod: (methodId) => requireSession().inspectMethod(methodId),

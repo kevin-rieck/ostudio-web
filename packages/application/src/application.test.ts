@@ -899,6 +899,240 @@ describe("application facade", () => {
     expect(application.snapshot().inspections).toEqual({});
   });
 
+  it("classifies only declared finite numeric scalar samples as chart coordinates", async () => {
+    const handlers = new Map<string, (value: OpcUaDataValue) => void>();
+    const declarations: Record<string, string> = {
+      double: "i=11",
+      integer: "i=6",
+      enum: "ns=2;i=9001",
+      unknown: "ns=2;i=9002",
+      uint64: "i=9",
+      int64: "i=8",
+      boolean: "i=1",
+      string: "i=12",
+      array: "i=11",
+      matrix: "i=11",
+    };
+    const opcua = client();
+    const connect = opcua.connect;
+    opcua.connect = async (request) => ({
+      ...(await connect(request)),
+      read: (async (request: OpcUaReadRequest | OpcUaReadRequest[]) => {
+        const read = (item: OpcUaReadRequest) => ({
+          ...item,
+          attributeId: item.attributeId ?? 13,
+          dataValue: {
+            status: { name: "Good", value: 0 },
+            value: {
+              dataType: "NodeId" as const,
+              arrayType: "Scalar" as const,
+              value: declarations[item.nodeId] ?? null,
+            },
+          },
+        });
+        return Array.isArray(request) ? request.map(read) : read(request);
+      }) as OpcUaSession["read"],
+      subscribe: async ({ nodeId }, handler) => {
+        handlers.set(nodeId, handler);
+        return { unsubscribe: async () => undefined };
+      },
+    });
+    const application = createApplication({
+      clientFactory: () => opcua,
+      savedConnections: store,
+      clock: { now: () => new Date("2026-01-01T00:00:00Z") },
+      events: { publish: () => undefined },
+    });
+    await application.connect({ endpointUrl: "opc.tcp://plc:4840" });
+    const samples: Array<[string, NonNullable<OpcUaDataValue["value"]>, number | undefined]> = [
+      ["double", { dataType: "Double", arrayType: "Scalar", value: 1.5 }, 1.5],
+      ["integer", { dataType: "Int32", arrayType: "Scalar", value: 3 }, 3],
+      ["enum", { dataType: "Int32", arrayType: "Scalar", value: 3 }, undefined],
+      ["unknown", { dataType: "Double", arrayType: "Scalar", value: 3 }, undefined],
+      ["uint64", { dataType: "UInt64", arrayType: "Scalar", value: "18446744073709551615" }, undefined],
+      ["int64", { dataType: "Int64", arrayType: "Scalar", value: "-9223372036854775808" }, undefined],
+      ["boolean", { dataType: "Boolean", arrayType: "Scalar", value: true }, undefined],
+      ["string", { dataType: "String", arrayType: "Scalar", value: "3" }, undefined],
+      ["array", { dataType: "Double", arrayType: "Array", value: [3] }, undefined],
+      ["matrix", { dataType: "Double", arrayType: "Matrix", value: [3], dimensions: [1, 1] }, undefined],
+    ];
+    for (const [nodeId, value, chartValue] of samples) {
+      await application.subscribe(nodeId);
+      handlers.get(nodeId)!({ status: { name: "Good", value: 0 }, value });
+      expect(application.getTrend(nodeId)[0]).toMatchObject({
+        value: value.value,
+        chartEligible: chartValue !== undefined,
+        gapBefore: true,
+      });
+      expect(application.getTrend(nodeId)[0]?.chartValue).toBe(chartValue);
+    }
+  });
+
+  it("marks timestamp provenance and boundaries for quality, missing data, restart and loss, not quiet time", async () => {
+    const handlers: Array<(value: OpcUaDataValue) => void> = [];
+    let lose = () => {};
+    const opcua = client();
+    opcua.onConnectionLost = (listener) => {
+      lose = () => listener({ code: "connection_lost", message: "lost" });
+      return () => {};
+    };
+    const connect = opcua.connect;
+    opcua.connect = async (request) => ({
+      ...(await connect(request)),
+      read: (async (request: OpcUaReadRequest | OpcUaReadRequest[]) => {
+        const read = (item: OpcUaReadRequest) => ({
+          ...item,
+          attributeId: item.attributeId ?? 13,
+          dataValue: {
+            status: { name: "Good", value: 0 },
+            value:
+              item.attributeId === 14
+                ? { dataType: "NodeId" as const, arrayType: "Scalar" as const, value: "i=11" }
+                : { dataType: "Double" as const, arrayType: "Scalar" as const, value: 1 },
+          },
+        });
+        return Array.isArray(request) ? request.map(read) : read(request);
+      }) as OpcUaSession["read"],
+      subscribe: async (_request, handler) => {
+        handlers.push(handler);
+        return { unsubscribe: async () => {} };
+      },
+    });
+    let now = new Date("2026-01-01T00:00:00Z");
+    const application = createApplication({
+      clientFactory: () => opcua,
+      savedConnections: store,
+      clock: { now: () => now },
+      events: { publish: () => {} },
+    });
+    await application.connect({ endpointUrl: "opc.tcp://plc:4840" });
+    await application.inspectVariable("node", { nodeId: "node" });
+    await application.subscribe("node");
+    const good = {
+      status: { name: "Good", value: 0 },
+      value: { dataType: "Double" as const, arrayType: "Scalar" as const, value: 2 },
+    };
+    handlers[0]!({ ...good, sourceTimestamp: "2026-01-01T00:00:01Z", serverTimestamp: "2026-01-01T00:00:02Z" });
+    now = new Date("2026-02-01T00:00:00Z");
+    handlers[0]!({ ...good, serverTimestamp: "2026-01-01T00:00:02Z" });
+    handlers[0]!({ ...good, status: { name: "Uncertain", value: 0x40000000 } });
+    handlers[0]!(good);
+    handlers[0]!({ ...good, status: { name: "Bad", value: 0x80000000 } });
+    handlers[0]!({ ...good, value: { ...good.value, value: "NaN" } });
+    handlers[0]!({ ...good, value: { ...good.value, value: Infinity } });
+    handlers[0]!({ status: good.status });
+    handlers[0]!(good);
+    expect(
+      application
+        .getTrend("node")
+        .map(({ timestampSource, chartEligible, gapBefore }) => [timestampSource, chartEligible, gapBefore]),
+    ).toEqual([
+      ["source", true, true],
+      ["server", true, false],
+      ["receipt", false, false],
+      ["receipt", true, true],
+      ["receipt", false, false],
+      ["receipt", false, true],
+      ["receipt", false, true],
+      ["receipt", false, true],
+      ["receipt", true, true],
+    ]);
+    await application.unsubscribe("node");
+    handlers[0]!(good);
+    await application.subscribe("node");
+    handlers[1]!(good);
+    expect(application.getTrend("node")).toHaveLength(10);
+    expect(application.getTrend("node").at(-1)).toMatchObject({ chartEligible: true, gapBefore: true });
+    lose();
+    handlers[1]!(good);
+    expect(application.getTrend("node")).toHaveLength(10);
+    expect(application.snapshot().inspections.node?.stale).toBe(true);
+    expect(application.snapshot().connection.state).toBe("connection-lost");
+  });
+
+  it("uses trusted enum property labels without charting integer enum codes", async () => {
+    let handler!: (value: OpcUaDataValue) => void;
+    const opcua = client();
+    const connect = opcua.connect;
+    opcua.connect = async (request) => ({
+      ...(await connect(request)),
+      browse: async ({ nodeId }) => ({
+        nodeId,
+        status: { name: "Good", value: 0 },
+        requests: 1,
+        truncated: false,
+        references: [
+          {
+            nodeId: "labels",
+            browseName: { namespaceIndex: 0, name: "EnumStrings" },
+            displayName: { text: "EnumStrings" },
+            nodeClass: "Variable" as const,
+            isForward: true,
+          },
+          {
+            nodeId: "values",
+            browseName: { namespaceIndex: 0, name: "EnumValues" },
+            displayName: { text: "EnumValues" },
+            nodeClass: "Variable" as const,
+            isForward: true,
+          },
+        ],
+      }),
+      read: (async (request: OpcUaReadRequest | OpcUaReadRequest[]) => {
+        const read = (item: OpcUaReadRequest) => ({
+          ...item,
+          attributeId: item.attributeId ?? 13,
+          dataValue: {
+            status: { name: "Good", value: 0 },
+            value:
+              item.nodeId === "labels"
+                ? {
+                    dataType: "LocalizedText" as const,
+                    arrayType: "Array" as const,
+                    value: [{ text: "Off" }, { text: "On" }],
+                  }
+                : item.nodeId === "values"
+                  ? {
+                      dataType: "ExtensionObject" as const,
+                      arrayType: "Array" as const,
+                      value: [{ value: "7", displayName: { text: "Fault" } }],
+                    }
+                  : item.attributeId === 14
+                    ? { dataType: "NodeId" as const, arrayType: "Scalar" as const, value: "i=6" }
+                    : {
+                        dataType: "Int32" as const,
+                        arrayType: "Scalar" as const,
+                        value: item.attributeId === 2 ? 2 : 1,
+                      },
+          },
+        });
+        return Array.isArray(request) ? request.map(read) : read(request);
+      }) as OpcUaSession["read"],
+      subscribe: async (_request, next) => {
+        handler = next;
+        return { unsubscribe: async () => {} };
+      },
+    });
+    const application = createApplication({
+      clientFactory: () => opcua,
+      savedConnections: store,
+      clock: { now: () => new Date("2026-01-01") },
+      events: { publish: () => {} },
+    });
+    await application.connect({ endpointUrl: "opc.tcp://plc:4840" });
+    await application.inspectVariable("node");
+    await application.subscribe("node");
+    handler({ status: { name: "Good", value: 0 }, value: { dataType: "Int32", arrayType: "Scalar", value: 1 } });
+    handler({ status: { name: "Good", value: 0 }, value: { dataType: "Int32", arrayType: "Scalar", value: 7 } });
+    handler({ status: { name: "Good", value: 0 }, value: { dataType: "Int32", arrayType: "Scalar", value: 9 } });
+    expect(application.getTrend("node")).toMatchObject([
+      { value: 1, enumLabel: "On", chartEligible: false },
+      { value: 7, enumLabel: "Fault", chartEligible: false },
+      { value: 9, chartEligible: false },
+    ]);
+    expect(application.getTrend("node")[2]?.enumLabel).toBeUndefined();
+  });
+
   it("bounds Session Trend nodes and retains current Watchlist trends", async () => {
     const handlers = new Map<string, (value: OpcUaDataValue) => void>();
     const opcua = client();
@@ -1279,6 +1513,10 @@ describe("application facade", () => {
       releaseSubscribe = resolve;
     });
     let oldHandler: ((value: OpcUaDataValue) => void) | undefined;
+    let subscriptionStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      subscriptionStarted = resolve;
+    });
     let unsubscribeCalls = 0;
     let connections = 0;
     const opcua = client();
@@ -1290,6 +1528,7 @@ describe("application facade", () => {
         ...session,
         subscribe: async (_request, handler) => {
           oldHandler = handler;
+          subscriptionStarted();
           await pendingSubscribe;
           return {
             unsubscribe: async () => {
@@ -1307,7 +1546,7 @@ describe("application facade", () => {
     });
     await application.connect({ endpointUrl: "opc.tcp://old:4840" });
     const pending = application.subscribe("ns=2;s=old");
-    await Promise.resolve();
+    await started;
     await application.disconnect();
     await application.connect({ endpointUrl: "opc.tcp://new:4840" });
     releaseSubscribe();

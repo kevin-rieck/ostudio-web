@@ -241,8 +241,12 @@ export interface VariableNodeInspection {
 
 export interface SessionTrendPoint {
   timestamp: string;
+  timestampSource: "source" | "server" | "receipt";
   displayValue: string;
   status: string;
+  chartEligible: boolean;
+  chartValue?: number;
+  gapBefore: boolean;
 }
 
 export interface EventEnvelope {
