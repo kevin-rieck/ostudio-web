@@ -491,6 +491,15 @@ function variableDataType(value: unknown): OpcUaDataType | undefined {
   return match ? standardDataTypes[Number(match[1])] : undefined;
 }
 
+function validDataTypeNodeId(value: string): boolean {
+  if (value.length > 512) return false;
+  const match =
+    /^(?:ns=(\d+);)?(?:i=(\d+)|s=.+|g=[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}|b=(?:[\da-zA-Z+/]{4})*(?:[\da-zA-Z+/]{2}==|[\da-zA-Z+/]{3}=)?)$/.exec(
+      value,
+    );
+  return !!match && Number(match[1] ?? 0) <= 65535 && (match[2] === undefined || Number(match[2]) <= 4294967295);
+}
+
 const chartNumericTypes: OpcUaDataType[] = ["SByte", "Byte", "Int16", "UInt16", "Int32", "UInt32", "Float", "Double"];
 
 const SNAPSHOT_INSPECTION_LIMIT = 100;
@@ -1106,11 +1115,16 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
         }
         if (!isCurrentSession(currentSession, generation))
           throw new ApplicationError("connection_required", "The OPC UA connection changed during inspection.");
+        const isEnumProperty = (candidate: OpcUaReference): boolean =>
+          candidate.isForward &&
+          (candidate.referenceTypeId === "i=46" || candidate.referenceTypeId === "ns=0;i=46") &&
+          candidate.nodeClass === "Variable" &&
+          candidate.browseName.namespaceIndex === 0 &&
+          ["EnumStrings", "EnumValues"].includes(candidate.browseName.name ?? "");
         const properties = browseResult.references.filter(
           (candidate) =>
             ["EURange", "EngineeringUnits"].includes(candidate.browseName.name ?? "") ||
-            (candidate.browseName.namespaceIndex === 0 &&
-              ["EnumStrings", "EnumValues"].includes(candidate.browseName.name ?? "")),
+            (browseResult.status.value === 0 && isEnumProperty(candidate)),
         );
         const propertyValues = properties.length
           ? await facade.read(properties.map((property) => ({ nodeId: property.nodeId })))
@@ -1134,9 +1148,78 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
           typeof unitsObject?.displayName === "object" && unitsObject.displayName !== null
             ? (unitsObject.displayName as Record<string, unknown>)
             : undefined;
+        const declaredValue = readResults.find((item) => item.attributeId === 14)?.dataValue;
+        const declaredNodeId =
+          declaredValue?.status.name === "Good" &&
+          declaredValue.status.value === 0 &&
+          declaredValue.value?.dataType === "NodeId" &&
+          declaredValue.value.arrayType === "Scalar" &&
+          typeof declaredValue.value.value === "string"
+            ? declaredValue.value.value
+            : undefined;
+        let typeProperties: OpcUaReference[] = [];
+        let typeValues: OpcUaReadResult[] = [];
+        if (
+          declaredNodeId &&
+          validDataTypeNodeId(declaredNodeId) &&
+          !variableDataType(declaredNodeId) &&
+          browseRequests < config.shallowBrowseRequestBudget
+        ) {
+          const delay = Math.max(
+            0,
+            config.shallowBrowseIntervalMilliseconds -
+              (dependencies.clock.now().getTime() - (lastShallowBrowseAt ?? 0)),
+          );
+          if (delay) await new Promise<void>((resolve) => timers.setTimeout(resolve, delay));
+          if (!isCurrentSession(currentSession, generation))
+            throw new ApplicationError("connection_required", "The OPC UA connection changed during inspection.");
+          const typeBrowse = await serialized(async () => {
+            if (
+              !isCurrentSession(currentSession, generation) ||
+              browseRequests >= config.shallowBrowseRequestBudget ||
+              (lastShallowBrowseAt !== undefined &&
+                dependencies.clock.now().getTime() - lastShallowBrowseAt < config.shallowBrowseIntervalMilliseconds)
+            )
+              return undefined;
+            browseRequests += 1;
+            lastShallowBrowseAt = dependencies.clock.now().getTime();
+            update(
+              (current) => ({
+                ...current,
+                search: { ...current.search, requests: browseRequests, coverage: "incomplete" },
+              }),
+              "search-changed",
+            );
+            return currentSession.browse({
+              nodeId: declaredNodeId,
+              direction: "forward",
+              referenceTypeId: "i=46",
+              includeSubtypes: false,
+              maxRequests: 1,
+            });
+          }).catch(() => undefined);
+          if (!isCurrentSession(currentSession, generation))
+            throw new ApplicationError("connection_required", "The OPC UA connection changed during inspection.");
+          if (typeBrowse?.status.value === 0) {
+            typeProperties = typeBrowse.references.filter(isEnumProperty);
+            if (typeProperties.length) {
+              const values = await safeRead(currentSession, generation, () =>
+                currentSession.read(typeProperties.map((property) => ({ nodeId: property.nodeId }))),
+              ).catch(() => []);
+              typeValues = values;
+            }
+          }
+        }
+        if (!isCurrentSession(currentSession, generation))
+          throw new ApplicationError("connection_required", "The OPC UA connection changed during inspection.");
         const enumLabels: Record<string, string> = {};
-        for (const [index, property] of properties.entries()) {
-          const dataValue = readValues[index]?.dataValue;
+        const enumProperties = [...typeProperties, ...properties.filter(isEnumProperty)];
+        const enumValues = [
+          ...typeProperties.map((_property, index) => typeValues[index]),
+          ...properties.flatMap((property, index) => (isEnumProperty(property) ? [readValues[index]] : [])),
+        ];
+        for (const [index, property] of enumProperties.entries()) {
+          const dataValue = enumValues[index]?.dataValue;
           const variant = dataValue?.value;
           if (dataValue?.status.value !== 0 || variant?.arrayType !== "Array" || !Array.isArray(variant.value))
             continue;
@@ -1163,8 +1246,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
             });
           }
         }
-        if (properties.some((property) => ["EnumStrings", "EnumValues"].includes(property.browseName.name ?? "")))
-          resolvedEnumLabels = enumLabels;
+        if (enumProperties.length) resolvedEnumLabels = enumLabels;
         const valueRank = attributeValue(15);
         const arrayDimensions = attributeValue(16);
         const dataType = variableDataType(attributeValue(14));

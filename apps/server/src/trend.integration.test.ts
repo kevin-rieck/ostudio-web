@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createApplication } from "@ostudio/application";
 import { createNodeOpcuaAdapter } from "@ostudio/node-opcua-adapter";
 import {
+  addOpcUaTestEnumVariable,
   addOpcUaTestUInt64Variable,
   createOpcUaTestServer,
   disposeOpcUaTestServer,
@@ -10,10 +11,12 @@ import { snapshotForTransport } from "./main.js";
 import { createServer } from "./server.js";
 
 describe("Session Trend transport", () => {
-  it("preserves a real OPC UA UInt64 maximum through inspection, retention and HTTP snapshot", async () => {
+  it("projects real OPC UA UInt64 and declared enum metadata through inspection and Session Trend", async () => {
     const fixture = await createOpcUaTestServer();
     const nodeId = "ns=1;s=UInt64Boundary";
+    const enumNodeId = "ns=1;s=StructureTypeValue";
     addOpcUaTestUInt64Variable(fixture, nodeId);
+    addOpcUaTestEnumVariable(fixture, enumNodeId);
     await fixture.server.start();
     const application = createApplication({
       clientFactory: createNodeOpcuaAdapter,
@@ -51,6 +54,18 @@ describe("Session Trend transport", () => {
         trends: { [nodeId]: [{ displayValue: "18446744073709551615", chartEligible: false, gapBefore: true }] },
       });
       expect(response.json().trends[nodeId][0]).not.toHaveProperty("chartValue");
+      await application.inspectVariable(enumNodeId);
+      await application.subscribe(enumNodeId);
+      await vi.waitFor(() => expect(application.getTrend(enumNodeId).length).toBeGreaterThan(0), { timeout: 10_000 });
+      const enumResponse = await server.inject({
+        method: "GET",
+        url: "/api/v1/snapshot",
+        headers: { cookie: String(login.headers["set-cookie"]) },
+      });
+      expect(enumResponse.json()).toMatchObject({
+        inspections: { [enumNodeId]: { liveValue: { displayValue: "StructureWithOptionalFields" } } },
+        trends: { [enumNodeId]: [{ displayValue: "StructureWithOptionalFields", chartEligible: false }] },
+      });
     } finally {
       await server.shutdown();
       await application.close();

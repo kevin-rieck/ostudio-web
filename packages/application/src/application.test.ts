@@ -1067,6 +1067,7 @@ describe("application facade", () => {
             browseName: { namespaceIndex: 0, name: "EnumStrings" },
             displayName: { text: "EnumStrings" },
             nodeClass: "Variable" as const,
+            referenceTypeId: "i=46",
             isForward: true,
           },
           {
@@ -1074,6 +1075,7 @@ describe("application facade", () => {
             browseName: { namespaceIndex: 0, name: "EnumValues" },
             displayName: { text: "EnumValues" },
             nodeClass: "Variable" as const,
+            referenceTypeId: "i=46",
             isForward: true,
           },
         ],
@@ -1131,6 +1133,237 @@ describe("application facade", () => {
       { value: 9, chartEligible: false },
     ]);
     expect(application.getTrend("node")[2]?.enumLabel).toBeUndefined();
+  });
+
+  it.each([
+    ["EnumStrings", "ok", "Declared"],
+    ["EnumValues", "ok", "Declared"],
+    ["EnumStrings", "bad-status", undefined],
+    ["EnumStrings", "browse-error", undefined],
+    ["EnumStrings", "read-error", undefined],
+    ["EnumStrings", "budget", undefined],
+    ["EnumStrings", "invalid-type", undefined],
+    ["EnumStrings", "invalid-guid", undefined],
+    ["EnumStrings", "invalid-namespace", undefined],
+    ["EnumStrings", "bad-type-status", undefined],
+    ["EnumStrings", "wrong-reference", undefined],
+  ] as const)("looks up %s DataType labels with %s and falls back safely", async (propertyName, mode, expected) => {
+    let now = Date.parse("2026-01-01T00:00:00.000Z");
+    let handler!: (value: OpcUaDataValue) => void;
+    const requests: Array<{ nodeId: string; referenceTypeId?: string; maxRequests?: number }> = [];
+    const browseTimes: number[] = [];
+    const reads: string[] = [];
+    const opcua = client();
+    const connect = opcua.connect;
+    opcua.connect = async (request) => ({
+      ...(await connect(request)),
+      browse: async (request) => {
+        requests.push(request);
+        browseTimes.push(now);
+        if (request.nodeId === "ns=2;i=1001" && mode === "browse-error") throw new Error("unavailable");
+        const typeBrowse = request.nodeId === "ns=2;i=1001";
+        return {
+          nodeId: request.nodeId,
+          status: {
+            name: mode === "bad-status" && typeBrowse ? "Bad" : "Good",
+            value: mode === "bad-status" && typeBrowse ? 0x80000000 : 0,
+          },
+          requests: 1,
+          truncated: false,
+          references: typeBrowse
+            ? [
+                {
+                  nodeId: "rogue",
+                  browseName: { namespaceIndex: 0, name: propertyName },
+                  displayName: { text: propertyName },
+                  nodeClass: "Variable" as const,
+                  referenceTypeId: "i=47",
+                  isForward: true,
+                },
+                {
+                  nodeId: "labels",
+                  browseName: { namespaceIndex: 0, name: propertyName },
+                  displayName: { text: propertyName },
+                  nodeClass: "Variable" as const,
+                  referenceTypeId: mode === "wrong-reference" ? "i=47" : "i=46",
+                  isForward: true,
+                },
+                {
+                  nodeId: "inverse",
+                  browseName: { namespaceIndex: 0, name: propertyName },
+                  displayName: { text: propertyName },
+                  nodeClass: "Variable" as const,
+                  referenceTypeId: "i=46",
+                  isForward: false,
+                },
+              ]
+            : [
+                {
+                  nodeId: "instance-rogue",
+                  browseName: { namespaceIndex: 0, name: "EnumStrings" },
+                  displayName: { text: "EnumStrings" },
+                  nodeClass: "Variable" as const,
+                  referenceTypeId: "i=47",
+                  isForward: true,
+                },
+              ],
+        };
+      },
+      read: (async (request: OpcUaReadRequest | OpcUaReadRequest[]) => {
+        const items = Array.isArray(request) ? request : [request];
+        if (mode === "read-error" && items.some((item) => item.nodeId === "labels")) throw new Error("unavailable");
+        const results = items.map((item) => {
+          reads.push(item.nodeId);
+          const value =
+            item.nodeId === "labels"
+              ? propertyName === "EnumStrings"
+                ? {
+                    dataType: "LocalizedText" as const,
+                    arrayType: "Array" as const,
+                    value: [{ text: "Zero" }, { text: "Declared" }],
+                  }
+                : {
+                    dataType: "ExtensionObject" as const,
+                    arrayType: "Array" as const,
+                    value: [{ value: "1", displayName: { text: "Declared" } }],
+                  }
+              : item.attributeId === 14
+                ? {
+                    dataType: "NodeId" as const,
+                    arrayType: "Scalar" as const,
+                    value:
+                      mode === "invalid-type"
+                        ? "not-a-node-id"
+                        : mode === "invalid-guid"
+                          ? "g=--"
+                          : mode === "invalid-namespace"
+                            ? "ns=999999;i=1"
+                            : "ns=2;i=1001",
+                  }
+                : { dataType: "Int32" as const, arrayType: "Scalar" as const, value: item.attributeId === 2 ? 2 : 1 };
+          return {
+            ...item,
+            attributeId: item.attributeId ?? 13,
+            dataValue: {
+              status: { name: "Good", value: mode === "bad-type-status" && item.attributeId === 14 ? 0x80000000 : 0 },
+              value,
+            },
+          };
+        });
+        return Array.isArray(request) ? results : results[0]!;
+      }) as OpcUaSession["read"],
+      subscribe: async (_request, next) => {
+        handler = next;
+        return { unsubscribe: async () => {} };
+      },
+    });
+    const application = createApplication({
+      clientFactory: () => opcua,
+      savedConnections: store,
+      clock: { now: () => new Date(now) },
+      events: { publish: () => {} },
+      timers: {
+        setTimeout: (callback, delay) => {
+          now += delay;
+          callback();
+          return 0;
+        },
+        clearTimeout: () => {},
+      },
+      ...(mode === "budget" ? { config: { shallowBrowseRequestBudget: 1 } } : {}),
+    });
+    await application.connect({ endpointUrl: "opc.tcp://plc:4840" });
+    const inspection = await application.inspectVariable("node");
+    await application.subscribe("node");
+    handler({ status: { name: "Good", value: 0 }, value: { dataType: "Int32", arrayType: "Scalar", value: 1 } });
+    expect(inspection.enumLabels?.["1"]).toBe(expected);
+    expect(application.getTrend("node")[0]).toMatchObject({
+      value: 1,
+      chartEligible: false,
+      ...(expected ? { enumLabel: expected } : {}),
+    });
+    expect(reads).not.toContain("rogue");
+    expect(reads).not.toContain("inverse");
+    expect(reads).not.toContain("instance-rogue");
+    expect(application.snapshot().browsed?.nodeId).toBe("node");
+    if (mode === "budget" || mode === "bad-type-status" || mode.startsWith("invalid-"))
+      expect(requests).toHaveLength(1);
+    else {
+      expect(requests[1]).toMatchObject({
+        nodeId: "ns=2;i=1001",
+        referenceTypeId: "i=46",
+        direction: "forward",
+        includeSubtypes: false,
+        maxRequests: 1,
+      });
+      expect(browseTimes[1]! - browseTimes[0]!).toBeGreaterThanOrEqual(1_000);
+    }
+    expect(application.snapshot().search.requests).toBe(requests.length);
+  });
+
+  it("rejects a DataType lookup completed after connection loss", async () => {
+    let now = Date.parse("2026-01-01T00:00:00Z");
+    let lost!: () => void;
+    let started!: () => void;
+    let release!: () => void;
+    const browseStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const pendingBrowse = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const opcua = client();
+    opcua.onConnectionLost = (listener) => {
+      lost = () => listener({ code: "connection_lost", message: "lost" });
+      return () => {};
+    };
+    const connect = opcua.connect;
+    opcua.connect = async (request) => ({
+      ...(await connect(request)),
+      browse: async ({ nodeId }) => {
+        if (nodeId === "ns=2;i=1001") {
+          started();
+          await pendingBrowse;
+        }
+        return { nodeId, status: { name: "Good", value: 0 }, requests: 1, truncated: false, references: [] };
+      },
+      read: (async (request: OpcUaReadRequest | OpcUaReadRequest[]) => {
+        const read = (item: OpcUaReadRequest) => ({
+          ...item,
+          attributeId: item.attributeId ?? 13,
+          dataValue: {
+            status: { name: "Good", value: 0 },
+            value:
+              item.attributeId === 14
+                ? { dataType: "NodeId" as const, arrayType: "Scalar" as const, value: "ns=2;i=1001" }
+                : { dataType: "Int32" as const, arrayType: "Scalar" as const, value: 2 },
+          },
+        });
+        return Array.isArray(request) ? request.map(read) : read(request);
+      }) as OpcUaSession["read"],
+    });
+    const application = createApplication({
+      clientFactory: () => opcua,
+      savedConnections: store,
+      clock: { now: () => new Date(now) },
+      events: { publish: () => {} },
+      timers: {
+        setTimeout: (callback, delay) => {
+          now += delay;
+          callback();
+          return 0;
+        },
+        clearTimeout: () => {},
+      },
+    });
+    await application.connect({ endpointUrl: "opc.tcp://plc:4840" });
+    const inspection = application.inspectVariable("node");
+    const rejected = expect(inspection).rejects.toMatchObject({ code: "connection_required" });
+    await browseStarted;
+    lost();
+    release();
+    await rejected;
+    expect(application.snapshot().inspections).toEqual({});
   });
 
   it("bounds Session Trend nodes and retains current Watchlist trends", async () => {
