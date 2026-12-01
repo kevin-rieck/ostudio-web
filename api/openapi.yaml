@@ -901,11 +901,15 @@
       "SessionTrendPoint": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["timestamp", "displayValue", "status"],
+        "required": ["timestamp", "timestampSource", "displayValue", "status", "chartEligible", "gapBefore"],
         "properties": {
           "timestamp": { "type": "string", "format": "date-time" },
+          "timestampSource": { "type": "string", "enum": ["source", "server", "receipt"], "description": "Timestamp precedence is source, then server, then receipt time." },
           "displayValue": { "type": "string", "maxLength": 4096 },
-          "status": { "type": "string", "maxLength": 128 }
+          "status": { "type": "string", "maxLength": 128 },
+          "chartEligible": { "type": "boolean", "description": "True only for a good, finite, supported numeric scalar." },
+          "chartValue": { "type": "number", "description": "Present only when chartEligible is true." },
+          "gapBefore": { "type": "boolean", "description": "Do not join this point to the preceding retained point." }
         }
       },
       "EventEnvelope": {

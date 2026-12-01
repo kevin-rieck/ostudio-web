@@ -1,4 +1,4 @@
-import { coerceNodeId, DataType, LocalizedText, Range, StatusCodes, Variant } from "node-opcua";
+import { coerceNodeId, DataType, EnumValueType, LocalizedText, Range, StatusCodes, Variant } from "node-opcua";
 import { describe, expect, it } from "vitest";
 import {
   projectDataValue,
@@ -72,6 +72,15 @@ describe("node-opcua transport projection", () => {
     [DataType.DiagnosticInfo, { symbolicId: 1, additionalInfo: "info" }, { symbolicId: 1, additionalInfo: "info" }],
   ] as const)("projects every supported scalar data type", (dataType, value, expected) => {
     expect(projectVariant({ dataType, arrayType: 0, value } as unknown as Variant).value).toEqual(expected);
+  });
+
+  it("preserves enum metadata codes and labels from real EnumValueType objects", () => {
+    const projected = projectVariant({
+      dataType: DataType.ExtensionObject,
+      arrayType: 1,
+      value: [new EnumValueType({ value: [0xffffffff, 0xfffffff9], displayName: { text: "Fault" } })],
+    } as Variant);
+    expect(projected.value).toMatchObject([{ value: "-7", displayName: { text: "Fault" } }]);
   });
 
   it("bounds projected Variant arrays and matrix dimensions", () => {
