@@ -343,6 +343,7 @@ export interface VariableNodeInspection {
   outOfRange: boolean;
   updatedAt?: string;
   enumLabels?: Record<string, string>;
+  enumMetadataIncomplete?: true;
 }
 
 export interface TrendPoint {
@@ -1083,6 +1084,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
       const currentSession = requireSession();
       const generation = state.connection.connectionGeneration;
       let resolvedEnumLabels: Record<string, string> | undefined;
+      let enumMetadataIncomplete: true | undefined;
       if (metadata === undefined) {
         const attributes = await facade.read([
           { nodeId, attributeId: 2 },
@@ -1254,6 +1256,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
           }
         }
         if (enumProperties.length) resolvedEnumLabels = enumLabels;
+        else if (browseResult.truncated || browseResult.status.value >>> 30 !== 0) enumMetadataIncomplete = true;
         const valueRank = attributeValue(15);
         const arrayDimensions = attributeValue(16);
         const dataType = variableDataType(attributeValue(14));
@@ -1294,6 +1297,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
         outOfRange: isOutOfRange(value.value, resolvedMetadata.range),
         updatedAt: dependencies.clock.now().toISOString(),
         ...(resolvedEnumLabels ? { enumLabels: resolvedEnumLabels } : {}),
+        ...(enumMetadataIncomplete ? { enumMetadataIncomplete } : {}),
       };
       if (session === currentSession && state.connection.connectionGeneration === generation) {
         update((current) => {
@@ -1360,10 +1364,12 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
           const timestampSource = value.sourceTimestamp ? "source" : value.serverTimestamp ? "server" : "receipt";
           const timestamp = value.sourceTimestamp || value.serverTimestamp || dependencies.clock.now().toISOString();
           const variant = value.value;
-          const enumLabels = state.inspections[nodeId]?.enumLabels;
+          const inspection = state.inspections[nodeId];
+          const enumLabels = inspection?.enumLabels;
           const chartValue =
             !enumLabels &&
             declaredType &&
+            (!inspection?.enumMetadataIncomplete || declaredType === "Float" || declaredType === "Double") &&
             chartNumericTypes.includes(declaredType) &&
             variant?.dataType === declaredType &&
             variant.arrayType === "Scalar" &&

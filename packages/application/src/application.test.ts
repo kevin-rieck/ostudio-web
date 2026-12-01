@@ -1479,6 +1479,104 @@ describe("application facade", () => {
     expect(application.snapshot().inspections).toEqual({});
   });
 
+  it.each([
+    ["budget", "Int32", false],
+    ["truncated", "Int32", false],
+    ["bad", "Int32", false],
+    ["uncertain", "Int32", false],
+    ["complete", "Int32", true],
+    ["truncated", "Float", true],
+    ["truncated", "Double", true],
+    ["cached-enum", "Int32", false],
+  ] as const)("keeps %s instance enum metadata conservative for %s values", async (mode, dataType, eligible) => {
+    let handler!: (value: OpcUaDataValue) => void;
+    const browsedNodes: string[] = [];
+    const opcua = client();
+    const connect = opcua.connect;
+    opcua.connect = async (request) => ({
+      ...(await connect(request)),
+      browse: async ({ nodeId }) => {
+        browsedNodes.push(nodeId);
+        return {
+          nodeId,
+          status: {
+            name: mode === "bad" ? "Bad" : mode === "uncertain" ? "Uncertain" : "Good",
+            value: mode === "bad" ? 0x80000000 : mode === "uncertain" ? 0x40000000 : 0,
+          },
+          requests: 1,
+          truncated: mode === "truncated",
+          references:
+            (mode === "budget" || mode === "cached-enum") && nodeId === "node"
+              ? [
+                  {
+                    nodeId: "labels",
+                    browseName: { namespaceIndex: 0, name: "EnumStrings" },
+                    displayName: { text: "EnumStrings" },
+                    nodeClass: "Variable" as const,
+                    referenceTypeId: "i=46",
+                    isForward: true,
+                  },
+                ]
+              : [],
+        };
+      },
+      read: (async (request: OpcUaReadRequest | OpcUaReadRequest[]) => {
+        const read = (item: OpcUaReadRequest) => ({
+          ...item,
+          attributeId: item.attributeId ?? 13,
+          dataValue: {
+            status: { name: "Good", value: 0 },
+            value:
+              item.nodeId === "labels"
+                ? {
+                    dataType: "LocalizedText" as const,
+                    arrayType: "Array" as const,
+                    value: [{ text: "Zero" }, { text: "One" }],
+                  }
+                : item.attributeId === 14
+                  ? {
+                      dataType: "NodeId" as const,
+                      arrayType: "Scalar" as const,
+                      value: dataType === "Int32" ? "i=6" : dataType === "Float" ? "i=10" : "i=11",
+                    }
+                  : { dataType, arrayType: "Scalar" as const, value: item.attributeId === 2 ? 2 : 1 },
+          },
+        });
+        return Array.isArray(request) ? request.map(read) : read(request);
+      }) as OpcUaSession["read"],
+      subscribe: async (_request, next) => {
+        handler = next;
+        return { unsubscribe: async () => {} };
+      },
+    });
+    const application = createApplication({
+      clientFactory: () => opcua,
+      savedConnections: store,
+      clock: { now: () => new Date("2026-01-01") },
+      events: { publish: () => {} },
+      ...(["budget", "cached-enum"].includes(mode) ? { config: { shallowBrowseRequestBudget: 1 } } : {}),
+    });
+    await application.connect({ endpointUrl: "opc.tcp://plc:4840" });
+    if (mode === "budget") await application.browse({ nodeId: "other" });
+    if (mode === "cached-enum") await application.browse({ nodeId: "node" });
+    const inspection = await application.inspectVariable("node");
+    await application.addToWatchlist("node");
+    await application.subscribe("node");
+    handler({ status: { name: "Good", value: 0 }, value: { dataType, arrayType: "Scalar", value: 1 } });
+    expect(inspection.value?.value?.value).toBe(1);
+    expect(application.getTrend("node")[0]).toMatchObject({ value: 1, chartEligible: eligible });
+    expect(application.getTrend("node")[0]?.chartValue).toBe(eligible ? 1 : undefined);
+    if (mode === "cached-enum") {
+      expect(inspection.enumLabels).toEqual({ "0": "Zero", "1": "One" });
+      expect(application.getTrend("node")[0]?.enumLabel).toBe("One");
+      expect(inspection.enumMetadataIncomplete).toBeUndefined();
+    } else {
+      expect(inspection.enumMetadataIncomplete).toBe(mode === "complete" ? undefined : true);
+    }
+    if (mode === "budget") expect(browsedNodes).toEqual(["other"]);
+    if (mode === "cached-enum") expect(browsedNodes).toEqual(["node"]);
+  });
+
   it("bounds Session Trend nodes and retains current Watchlist trends", async () => {
     const handlers = new Map<string, (value: OpcUaDataValue) => void>();
     const opcua = client();
