@@ -1135,6 +1135,119 @@ describe("application facade", () => {
     expect(application.getTrend("node")[2]?.enumLabel).toBeUndefined();
   });
 
+  it.each(["enum", "engineering", "loss"] as const)(
+    "preserves inspection behavior when %s metadata reading fails",
+    async (failure) => {
+      let handler!: (value: OpcUaDataValue) => void;
+      let lost!: () => void;
+      let started!: () => void;
+      let release!: () => void;
+      const enumReadStarted = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const pendingEnumRead = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const opcua = client();
+      opcua.onConnectionLost = (listener) => {
+        lost = () => listener({ code: "connection_lost", message: "lost" });
+        return () => {};
+      };
+      const connect = opcua.connect;
+      opcua.connect = async (request) => ({
+        ...(await connect(request)),
+        browse: async ({ nodeId }) => ({
+          nodeId,
+          status: { name: "Good", value: 0 },
+          requests: 1,
+          truncated: false,
+          references: [
+            {
+              nodeId: "range",
+              browseName: { namespaceIndex: 0, name: "EURange" },
+              displayName: { text: "EURange" },
+              nodeClass: "Variable" as const,
+              referenceTypeId: "i=46",
+              isForward: true,
+            },
+            {
+              nodeId: "labels",
+              browseName: { namespaceIndex: 0, name: "EnumStrings" },
+              displayName: { text: "EnumStrings" },
+              nodeClass: "Variable" as const,
+              referenceTypeId: "i=46",
+              isForward: true,
+            },
+          ],
+        }),
+        read: (async (request: OpcUaReadRequest | OpcUaReadRequest[]) => {
+          const items = Array.isArray(request) ? request : [request];
+          if (items.some((item) => item.nodeId === "range") && failure === "engineering")
+            throw new Error("engineering read failed");
+          if (items.some((item) => item.nodeId === "labels")) {
+            if (failure === "loss") {
+              started();
+              await pendingEnumRead;
+            }
+            throw new Error("enum read failed");
+          }
+          const results = items.map((item) => ({
+            ...item,
+            attributeId: item.attributeId ?? 13,
+            dataValue: {
+              status: { name: "Good", value: 0 },
+              value:
+                item.nodeId === "range"
+                  ? { dataType: "ExtensionObject" as const, arrayType: "Scalar" as const, value: { low: 0, high: 10 } }
+                  : item.attributeId === 14
+                    ? { dataType: "NodeId" as const, arrayType: "Scalar" as const, value: "i=6" }
+                    : {
+                        dataType: "Int32" as const,
+                        arrayType: "Scalar" as const,
+                        value: item.attributeId === 2 ? 2 : 1,
+                      },
+            },
+          }));
+          return Array.isArray(request) ? results : results[0]!;
+        }) as OpcUaSession["read"],
+        subscribe: async (_request, next) => {
+          handler = next;
+          return { unsubscribe: async () => {} };
+        },
+      });
+      const application = createApplication({
+        clientFactory: () => opcua,
+        savedConnections: store,
+        clock: { now: () => new Date("2026-01-01") },
+        events: { publish: () => {} },
+      });
+      await application.connect({ endpointUrl: "opc.tcp://plc:4840" });
+      const inspection = application.inspectVariable("node");
+      if (failure === "engineering") {
+        await expect(inspection).rejects.toThrow("engineering read failed");
+      } else if (failure === "loss") {
+        const rejected = expect(inspection).rejects.toMatchObject({ code: "connection_required" });
+        await enumReadStarted;
+        lost();
+        release();
+        await rejected;
+        expect(application.snapshot().inspections).toEqual({});
+      } else {
+        await expect(inspection).resolves.toMatchObject({
+          value: { value: { value: 1 } },
+          metadata: { range: { low: 0, high: 10 } },
+          enumLabels: {},
+        });
+        await application.addToWatchlist("node");
+        await application.subscribe("node");
+        handler({ status: { name: "Good", value: 0 }, value: { dataType: "Int32", arrayType: "Scalar", value: 1 } });
+        expect(application.snapshot().watchlist).toEqual(["node"]);
+        expect(application.getTrend("node")[0]).toMatchObject({ value: 1, chartEligible: false });
+        expect(application.getTrend("node")[0]?.enumLabel).toBeUndefined();
+      }
+    },
+  );
+
   it.each([
     ["EnumStrings", "ok", "Declared"],
     ["EnumValues", "ok", "Declared"],

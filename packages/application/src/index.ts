@@ -1121,15 +1121,22 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
           candidate.nodeClass === "Variable" &&
           candidate.browseName.namespaceIndex === 0 &&
           ["EnumStrings", "EnumValues"].includes(candidate.browseName.name ?? "");
-        const properties = browseResult.references.filter(
-          (candidate) =>
-            ["EURange", "EngineeringUnits"].includes(candidate.browseName.name ?? "") ||
-            (browseResult.status.value === 0 && isEnumProperty(candidate)),
+        const properties = browseResult.references.filter((candidate) =>
+          ["EURange", "EngineeringUnits"].includes(candidate.browseName.name ?? ""),
         );
+        const instanceEnumProperties =
+          browseResult.status.value === 0 ? browseResult.references.filter(isEnumProperty) : [];
         const propertyValues = properties.length
           ? await facade.read(properties.map((property) => ({ nodeId: property.nodeId })))
           : [];
         const readValues = Array.isArray(propertyValues) ? propertyValues : [propertyValues];
+        const instanceEnumValues = instanceEnumProperties.length
+          ? await safeRead(currentSession, generation, () =>
+              currentSession.read(instanceEnumProperties.map((property) => ({ nodeId: property.nodeId }))),
+            ).catch(() => [])
+          : [];
+        if (!isCurrentSession(currentSession, generation))
+          throw new ApplicationError("connection_required", "The OPC UA connection changed during inspection.");
         const propertyValue = (name: string): unknown => {
           const index = properties.findIndex((property) => property.browseName.name === name);
           return index >= 0 ? readValues[index]?.dataValue.value?.value : undefined;
@@ -1213,10 +1220,10 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
         if (!isCurrentSession(currentSession, generation))
           throw new ApplicationError("connection_required", "The OPC UA connection changed during inspection.");
         const enumLabels: Record<string, string> = {};
-        const enumProperties = [...typeProperties, ...properties.filter(isEnumProperty)];
+        const enumProperties = [...typeProperties, ...instanceEnumProperties];
         const enumValues = [
           ...typeProperties.map((_property, index) => typeValues[index]),
-          ...properties.flatMap((property, index) => (isEnumProperty(property) ? [readValues[index]] : [])),
+          ...instanceEnumProperties.map((_property, index) => instanceEnumValues[index]),
         ];
         for (const [index, property] of enumProperties.entries()) {
           const dataValue = enumValues[index]?.dataValue;
