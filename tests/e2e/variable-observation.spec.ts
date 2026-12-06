@@ -132,7 +132,8 @@ test("controller inspects and watches a Variable Node while observers follow, st
     await page.getByRole("button", { name: "Objects · Object", exact: true }).click();
     await page.getByRole("button", { name: "Temperature · Variable", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Variable Node Inspection" })).toBeVisible();
-    await expect(page.getByRole("definition").filter({ hasText: "ns=1;s=Temperature" })).toBeVisible();
+    const inspection = page.getByRole("region", { name: "Variable Node Inspection" });
+    await expect(inspection.getByText("Node identifier ns=1;s=Temperature", { exact: true })).toBeVisible();
     await expect(page.getByText("21.5", { exact: true })).toBeVisible();
     await expect(page.getByText("Double", { exact: true })).toBeVisible();
     await expect(page.getByText("Good", { exact: true })).toBeVisible();
