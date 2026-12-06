@@ -143,7 +143,7 @@ describe("DiagnosticReportScreen", () => {
     const html = renderToStaticMarkup(<DiagnosticReportScreen diagnostics={diagnostics} loading={true} />);
     expect(html).toContain("Loading Diagnostic Report");
     expect(html).toContain("2 events");
-    expect(html).toContain('role="region" aria-label="Diagnostic records" tabindex="0"');
+    expect(html).toContain('role="region" aria-label="Diagnostic records table" tabindex="0"');
     expect(html).toContain('class="diagnostic-code">connection_lost');
     expect(html).toContain('class="diagnostic-outcome">rejected');
     expect(html).not.toContain("Export Diagnostic Report");

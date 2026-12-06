@@ -308,7 +308,12 @@ export function DiagnosticReportScreen({ diagnostics, loading }: DiagnosticRepor
           </p>
         )}
         {diagnostics.length ? (
-          <div className="session-table diagnostic-table" role="region" aria-label="Diagnostic records" tabIndex={0}>
+          <div
+            className="session-table diagnostic-table"
+            role="region"
+            aria-label="Diagnostic records table"
+            tabIndex={0}
+          >
             <table>
               <thead>
                 <tr>

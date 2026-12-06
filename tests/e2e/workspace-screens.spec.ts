@@ -238,6 +238,9 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await screenshot("diagnostics-mobile");
+    const diagnosticTable = page.getByRole("region", { name: "Diagnostic records table" });
+    await diagnosticTable.focus();
+    await expect(diagnosticTable).toBeFocused();
     await page.setViewportSize({ width: 1280, height: 1024 });
     const downloadPromise = page.waitForEvent("download");
     await page.getByRole("link", { name: "Export Diagnostic Report" }).click();
