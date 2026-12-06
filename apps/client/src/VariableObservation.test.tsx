@@ -44,6 +44,9 @@ function render(resynchronizing: boolean, controllerRole: "observer" | "controll
 describe("VariableObservation", () => {
   it("shows metadata, out-of-range Live Value and Session Trend without observer mutation controls", () => {
     const html = render(false);
+    expect(html).toContain(`<p class="inspection-node-id"><span>Node identifier</span> ${nodeId}</p>`);
+    expect(html).toContain("<dt>Live Value</dt><dd>42</dd>");
+    expect(html).toContain("<dt>Status</dt><dd>Good</dd>");
     expect(html).toContain('class="inspection-details"');
     expect(html).toContain('aria-labelledby="inspection-metadata-heading"');
     expect(html).toContain('aria-labelledby="inspection-timestamps-heading"');

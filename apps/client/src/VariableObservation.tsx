@@ -42,6 +42,9 @@ export function VariableObservation({
               <p className="inspection-name">
                 {selectedInspection?.metadata?.displayName?.text ?? selectedNode?.displayName ?? selectedNodeId}
               </p>
+              <p className="inspection-node-id">
+                <span>Node identifier</span> {selectedNodeId}
+              </p>
             </div>
             <div className="actions">
               {onRefresh && (
@@ -104,8 +107,6 @@ export function VariableObservation({
               <section aria-labelledby="inspection-metadata-heading">
                 <h4 id="inspection-metadata-heading">Technical metadata</h4>
                 <dl>
-                  <dt>Node identifier</dt>
-                  <dd>{selectedNodeId}</dd>
                   <dt>Browse name</dt>
                   <dd>{selectedInspection?.metadata?.browseName?.name ?? "Unavailable"}</dd>
                   <dt>Engineering unit</dt>
