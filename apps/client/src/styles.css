@@ -1055,6 +1055,41 @@ dd {
   max-height: 62vh;
   overflow: auto;
 }
+.watchlist-panel .session-empty {
+  min-height: 220px;
+}
+.session-panel.watchlist-panel .watchlist-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--field);
+}
+.watchlist-panel .watchlist-table th,
+.watchlist-panel .watchlist-table td {
+  padding: 0.6rem 0.75rem;
+}
+.watchlist-panel .watchlist-table td {
+  font: inherit;
+  font-size: 0.86rem;
+}
+.watchlist-panel .watchlist-table .endpoint,
+.watchlist-panel .watchlist-table .session-live-value,
+.watchlist-panel .watchlist-timestamp {
+  font-family: ui-monospace, monospace;
+}
+.watchlist-panel .watchlist-table td.session-live-value {
+  font-weight: 700;
+}
+.watchlist-panel .watchlist-value-heading {
+  text-align: right;
+}
+.watchlist-panel .watchlist-table td.watchlist-freshness {
+  font-weight: 650;
+  white-space: nowrap;
+}
+.watchlist-panel .session-node-link {
+  color: var(--accent);
+}
 .session-panel .session-table th {
   background: #2d3449;
   color: var(--muted);

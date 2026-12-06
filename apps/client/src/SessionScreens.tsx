@@ -76,12 +76,14 @@ export function WatchlistScreen({
                   <tr>
                     <th scope="col">Status</th>
                     <th scope="col">Variable Node</th>
-                    <th scope="col">NodeId</th>
-                    <th scope="col">Live Value</th>
-                    <th scope="col">Data Type</th>
-                    <th scope="col">Source Timestamp</th>
+                    <th scope="col" className="watchlist-value-heading">
+                      Live Value
+                    </th>
                     <th scope="col">Freshness</th>
                     <th scope="col">Range</th>
+                    <th scope="col">NodeId</th>
+                    <th scope="col">Data Type</th>
+                    <th scope="col">Source Timestamp</th>
                     {snapshot.controller.role === "controller" && <th scope="col">Actions</th>}
                   </tr>
                 </thead>
@@ -102,19 +104,14 @@ export function WatchlistScreen({
                           {name}
                         </button>
                       </td>
-                      <td className="endpoint">{nodeId}</td>
                       <td className={`session-live-value ${bucket.toLowerCase()}`}>
                         {value
                           ? `${value.displayValue}${inspection?.metadata?.engineeringUnit ? ` ${inspection.metadata.engineeringUnit}` : ""}`
                           : "No Live Value"}
                       </td>
-                      <td>
-                        <span className="watchlist-data-type">
-                          {inspection?.metadata?.dataType ?? node?.dataType ?? "Unavailable"}
-                        </span>
+                      <td className="watchlist-freshness">
+                        {!value ? "Unavailable" : stale ? "Stale Value" : "Current"}
                       </td>
-                      <td>{value?.sourceTimestamp ?? "Not provided"}</td>
-                      <td>{!value ? "Unavailable" : stale ? "Stale Value" : "Current"}</td>
                       <td>
                         {value?.outOfRange === true
                           ? "Out of range"
@@ -122,6 +119,13 @@ export function WatchlistScreen({
                             ? "Within range"
                             : "Unavailable"}
                       </td>
+                      <td className="endpoint">{nodeId}</td>
+                      <td>
+                        <span className="watchlist-data-type">
+                          {inspection?.metadata?.dataType ?? node?.dataType ?? "Unavailable"}
+                        </span>
+                      </td>
+                      <td className="watchlist-timestamp">{value?.sourceTimestamp ?? "Not provided"}</td>
                       {snapshot.controller.role === "controller" && (
                         <td>
                           <button

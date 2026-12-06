@@ -44,6 +44,8 @@ describe("WatchlistScreen", () => {
     expect(html).toContain("Stale Value");
     expect(html).toContain("Out of range");
     expect(html).toContain("source-time");
+    expect(html).toMatch(/Live Value<\/th><th scope="col">Freshness<\/th><th scope="col">Range/);
+    expect(html).toMatch(/42 °C<\/td><td class="watchlist-freshness">Stale Value<\/td><td>Out of range/);
     expect(html).toContain("1 Stale");
     expect(html).toContain("1 Out-of-Range");
     expect(html).not.toContain("Remove");
@@ -62,6 +64,22 @@ describe("WatchlistScreen", () => {
     expect(html).toContain('disabled=""');
     expect(html).not.toContain("Stale Value");
     expect(html).not.toContain("Current");
+  });
+  it("gives connection-appropriate guidance for an empty Watchlist", () => {
+    const renderEmpty = (state: "connected" | "lost") =>
+      renderToStaticMarkup(
+        <WatchlistScreen
+          snapshot={{ ...snapshot, connection: { state }, watchlist: [] }}
+          resynchronizing={false}
+          working={false}
+          onSelect={() => undefined}
+          onRemove={() => undefined}
+        />,
+      );
+    expect(renderEmpty("connected")).toContain(
+      "Select a Variable Node in the Address Space and choose Add to Watchlist.",
+    );
+    expect(renderEmpty("lost")).toContain("Connect to an OPC UA Server to create a Watchlist.");
   });
 });
 
