@@ -683,7 +683,11 @@ export function ServerExplorer(props: ExplorerProps) {
                           </div>
                         </div>
                         <div className="result-footer">
-                          <span>{match.explicitBrowse ? "Browsed" : "Search metadata"}</span>
+                          <span
+                            data-source={props.searchOnly ? (match.explicitBrowse ? "browsed" : "metadata") : undefined}
+                          >
+                            {match.explicitBrowse ? "Browsed" : "Search metadata"}
+                          </span>
                           {match.nodeClass === "Variable" && controller && (
                             <button
                               type="button"

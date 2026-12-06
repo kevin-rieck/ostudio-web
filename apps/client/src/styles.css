@@ -1432,6 +1432,66 @@ dd {
 .explorer-panel-heading .discovery-form {
   margin-top: 1rem;
 }
+
+/* Search keeps the query, coverage and result provenance visually distinct. */
+.search-columns .explorer-panel-heading .discovery-form {
+  padding: 1rem;
+  background: var(--field);
+  border: 1px solid var(--outline);
+  border-radius: 4px;
+}
+.search-columns .discovery-form input {
+  background: var(--panel);
+}
+.search-columns .screen-list > p {
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--outline);
+  border-radius: 4px;
+  background: var(--field);
+  color: var(--muted);
+}
+.search-columns .screen-list > h3 {
+  font-size: 1rem;
+}
+.search-columns .screen-list ul.search-results {
+  gap: 0.75rem;
+}
+.search-columns .search-result {
+  padding: 0.9rem;
+}
+.search-columns .search-result.selected {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.search-columns .search-result-select:hover:not(:disabled) {
+  background: transparent;
+  color: var(--accent);
+}
+.search-columns .result-class,
+.search-columns .result-footer > span {
+  font:
+    600 0.8rem system-ui,
+    sans-serif;
+}
+.search-columns .result-class {
+  color: var(--muted);
+}
+.search-columns .result-metadata span {
+  text-transform: none;
+}
+.search-columns .result-metadata > div:last-child strong {
+  font-family: inherit;
+}
+.search-columns .result-footer > span {
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--outline);
+  border-radius: 4px;
+  color: var(--muted);
+}
+.search-columns .result-footer > span[data-source="browsed"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
 .inspection-card {
   padding: 0;
 }

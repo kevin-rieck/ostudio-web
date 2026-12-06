@@ -82,6 +82,7 @@ describe("ServerExplorer search", () => {
       renderToStaticMarkup(
         <ServerExplorer
           searchOnly
+          selectedNodeId="ns=1;s=level"
           snapshot={{
             ...snapshot,
             controller: { role: "observer", controllerGeneration: 1 },
@@ -108,8 +109,20 @@ describe("ServerExplorer search", () => {
     expect(empty).toContain("No results to display.");
     const shared = renderSearch([
       { nodeId: "ns=1;s=level", displayName: "Level", nodeClass: "Variable", score: 0, match: "display-exact" },
+      {
+        nodeId: "ns=1;s=pump",
+        displayName: "Pump",
+        nodeClass: "Object",
+        score: 0,
+        match: "display-exact",
+        explicitBrowse: true,
+      },
     ]);
     expect(shared).toContain("Level");
+    expect(shared).toContain('class="search-result selected"');
+    expect(shared).toContain('aria-pressed="true"');
+    expect(shared).toContain('data-source="metadata">Search metadata');
+    expect(shared).toContain('data-source="browsed">Browsed');
     expect(shared).toContain('class="search-result-select"');
     expect(shared).toContain("BrowseName");
     expect(shared).toContain("display exact");
