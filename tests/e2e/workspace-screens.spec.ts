@@ -5,7 +5,8 @@ import {
   disposeOpcUaTestServer,
 } from "../../packages/node-opcua-adapter/src/test-fixture.js";
 
-test("Connection Manager and Server Explorer use the running server", async ({ page, browserName }) => {
+test("Connection Manager and Server Explorer use the running server", async ({ page, browserName }, testInfo) => {
+  const screenshot = (name: string) => page.screenshot({ path: testInfo.outputPath(`${name}.png`), fullPage: true });
   const fixture = await createOpcUaTestServer();
   let browseRequests = 0;
   page.on("request", (request) => {
@@ -64,6 +65,7 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     await expect(page.getByRole("heading", { name: `${connectionName} edited` })).toBeVisible();
     const savedList = page.getByRole("region", { name: "Reconnect details" });
     const details = page.getByRole("region", { name: "Connection details" });
+    await expect(savedList).toBeVisible();
     await page.setViewportSize({ width: 1280, height: 1024 });
     const listBox = (await savedList.boundingBox())!;
     const discoveryBox = (await discovery.boundingBox())!;
@@ -82,16 +84,10 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     await expect(page.getByRole("heading", { name: "Discovered endpoints" })).toBeVisible();
     await page.setViewportSize({ width: 1600, height: 1000 });
     await expect(page.getByRole("button", { name: "Discover endpoints" })).toBeEnabled();
-    await page.screenshot({
-      path: `.pi/validation-screenshots/workspace-manager-${browserName}-desktop.png`,
-      fullPage: true,
-    });
+    await screenshot("manager-desktop");
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    await page.screenshot({
-      path: `.pi/validation-screenshots/workspace-manager-${browserName}-mobile.png`,
-      fullPage: true,
-    });
+    await screenshot("manager-mobile");
     await page.getByRole("button", { name: "Reconnect" }).click();
     await expect(page.getByText("connected · Controller · Read-Only Mode", { exact: true })).toBeVisible();
     await page.getByRole("link", { name: "Address Space" }).click();
@@ -188,33 +184,21 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     expect(timestampsBox.x).toBeGreaterThan(metadataBox.x);
     expect(timestampsBox.y).toBeCloseTo(metadataBox.y, 0);
     await expect(page.locator(".explorer-status [role=status]")).not.toContainText("Loading");
-    await page.screenshot({
-      path: `.pi/validation-screenshots/workspace-explorer-${browserName}-desktop.png`,
-      fullPage: true,
-    });
+    await screenshot("address-space-desktop");
     await page.getByRole("link", { name: "Search", exact: true }).click();
     const searchPanel = page.getByRole("region", { name: "Search query and results" });
     const searchBox = (await searchPanel.boundingBox())!;
     expect(searchBox.width).toBeGreaterThan(treeBox.width);
     expect((await inspection.boundingBox())!.y).toBeCloseTo(searchBox.y, 0);
     await expect(page.locator(".explorer-status [role=status]")).not.toContainText("Loading");
-    await page.screenshot({
-      path: `.pi/validation-screenshots/workspace-search-${browserName}-desktop.png`,
-      fullPage: true,
-    });
+    await screenshot("search-desktop");
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    await page.screenshot({
-      path: `.pi/validation-screenshots/workspace-search-${browserName}-mobile.png`,
-      fullPage: true,
-    });
+    await screenshot("search-mobile");
     await page.getByRole("link", { name: "Address Space", exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    await page.screenshot({
-      path: `.pi/validation-screenshots/workspace-explorer-${browserName}-mobile.png`,
-      fullPage: true,
-    });
+    await screenshot("address-space-mobile");
     await page.getByRole("navigation", { name: "Workspace" }).getByRole("link", { name: "Watchlist" }).click();
     await expect(page.getByRole("heading", { name: "Watched Variable Nodes" })).toBeVisible();
     await expect(page.getByText("Showing 1 watched Variable Nodes")).toBeVisible();
@@ -225,10 +209,10 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     temperature.setValue(28);
     await expect(row.getByRole("cell", { name: "28", exact: true })).toBeVisible();
     await expect(row.getByRole("button", { name: "Remove WorkspaceTemperature from Watchlist" })).toBeEnabled();
-    await page.screenshot({
-      path: `.pi/validation-screenshots/workspace-watchlist-${browserName}-desktop.png`,
-      fullPage: true,
-    });
+    await screenshot("watchlist-desktop");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await screenshot("watchlist-mobile");
+    await page.setViewportSize({ width: 1600, height: 1000 });
     await row.getByRole("button", { name: "WorkspaceTemperature", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Variable Node Inspection" })).toBeVisible();
     await page.getByRole("link", { name: "Open Session Trend" }).click();
@@ -242,22 +226,18 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     expect((await page.getByRole("region", { name: "Observed Variable Nodes" }).boundingBox())!.height).toBeGreaterThan(
       700,
     );
-    await page.screenshot({
-      path: `.pi/validation-screenshots/workspace-trend-${browserName}-desktop.png`,
-      fullPage: true,
-    });
+    await screenshot("trend-desktop");
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await screenshot("trend-mobile");
     await page.setViewportSize({ width: 1600, height: 1000 });
     await page.getByRole("link", { name: "Diagnostic Logs", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Session event console" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Export Diagnostic Report" })).toBeVisible();
-    await page.screenshot({
-      path: `.pi/validation-screenshots/workspace-diagnostics-${browserName}-desktop.png`,
-      fullPage: true,
-    });
+    await screenshot("diagnostics-desktop");
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await screenshot("diagnostics-mobile");
     await page.setViewportSize({ width: 1280, height: 1024 });
     const downloadPromise = page.waitForEvent("download");
     await page.getByRole("link", { name: "Export Diagnostic Report" }).click();

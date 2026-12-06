@@ -1,10 +1,14 @@
 import { expect, test } from "@playwright/test";
 
-test("serves the React shell from the Node.js process", async ({ page }) => {
+test("serves the React shell from the Node.js process", async ({ page }, testInfo) => {
   await page.goto("/");
 
   await expect(page.getByRole("heading", { name: "OPC UA Studio" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("sign-in-desktop.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("sign-in-mobile.png") });
 });
 
 test("controller connects, browses and searches; observer follows and cannot operate", async ({ page, browser }) => {
