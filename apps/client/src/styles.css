@@ -1212,17 +1212,21 @@ dd {
 }
 .trend-choice {
   display: grid;
-  gap: 0.3rem;
+  gap: 0.4rem;
   width: 100%;
-  padding: 0.5rem;
+  padding: 0.75rem;
   background: transparent;
   border: 0;
+  border-left: 3px solid transparent;
   color: var(--text);
   text-align: left;
 }
 .trend-choice:hover:not(:disabled),
 .trend-choice[aria-pressed="true"] {
   background: var(--selected);
+}
+.trend-choice[aria-pressed="true"] {
+  border-left-color: var(--accent);
 }
 .trend-choice-header,
 .trend-choice-latest {
@@ -1231,8 +1235,8 @@ dd {
   gap: 0.5rem;
 }
 .trend-choice .endpoint,
-.trend-choice-latest,
-.trend-count {
+.trend-choice-value,
+.trend-detail-heading .endpoint {
   font:
     0.75rem ui-monospace,
     monospace;
@@ -1242,18 +1246,23 @@ dd {
 .trend-choice-latest {
   color: var(--muted);
 }
-.trend-choice-latest span:first-child {
-  color: #7bd0ff;
+.trend-choice-latest {
+  align-items: baseline;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+}
+.trend-choice-value {
+  color: var(--text);
 }
 .trend-count {
   flex: none;
-  padding: 0.25rem 0.5rem;
-  border-radius: 4px;
-  background: #2d3449;
-  color: #7bd0ff;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 .trend-detail-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
@@ -1269,6 +1278,18 @@ dd {
 .diagnostic-table {
   overflow: auto;
   max-height: 70vh;
+}
+.session-panel .trend-table th {
+  background: var(--field);
+  text-transform: none;
+  letter-spacing: normal;
+}
+.trend-table td:first-child {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.session-panel .trend-table td:last-child {
+  font-family: inherit;
 }
 .diagnostic-heading {
   display: flex;
@@ -1294,6 +1315,9 @@ dd {
 @media (max-width: 800px) {
   .session-trend-columns {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .trend-choices {
+    max-height: 18rem;
   }
 }
 

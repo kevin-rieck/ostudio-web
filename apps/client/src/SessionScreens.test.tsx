@@ -95,7 +95,19 @@ describe("SessionTrendScreen", () => {
     expect(html).not.toContain("observed-time");
     expect(html).not.toContain("Source timestamp");
     expect(html).toContain("Latest 1 updates");
+    expect(html).toContain("Observed time");
+    expect(html).toContain("Status: Uncertain");
     expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('aria-controls="focused-trend"');
+  });
+  it("distinguishes a waiting node from retained history that may be stale", () => {
+    const html = renderToStaticMarkup(
+      <SessionTrendScreen snapshot={{ ...snapshot, trends: { [nodeId]: [] } }} resynchronizing={false} />,
+    );
+    expect(html).toContain("Retained Session Trend history may be stale");
+    expect(html).toContain("Waiting for updates");
+    expect(html).toContain("Waiting for Live Value updates for the focused Variable Node");
+    expect(html).not.toContain("Status: Good");
   });
   it("renders an empty trend state", () => {
     const html = renderToStaticMarkup(

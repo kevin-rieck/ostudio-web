@@ -206,16 +206,17 @@ export function SessionTrendScreen({ snapshot, resynchronizing, selectedNodeId }
                         type="button"
                         className="trend-choice"
                         aria-pressed={selected === nodeId}
+                        aria-controls="focused-trend"
                         onClick={() => setFocusedNodeId(nodeId)}
                       >
                         <span className="trend-choice-header">
                           <strong>{name(nodeId)}</strong>
-                          <span className="trend-count">{trend.length}</span>
+                          <span className="trend-count">{trend.length} updates</span>
                         </span>
                         <span className="endpoint">{nodeId}</span>
                         <span className="trend-choice-latest">
-                          <span>{latest?.displayValue ?? "—"}</span>
-                          <span>{latest?.status ?? "Waiting"}</span>
+                          <span className="trend-choice-value">{latest?.displayValue ?? "—"}</span>
+                          <span>{latest ? `Status: ${latest.status}` : "Waiting for updates"}</span>
                         </span>
                       </button>
                     </li>
@@ -225,10 +226,10 @@ export function SessionTrendScreen({ snapshot, resynchronizing, selectedNodeId }
             )}
           </div>
         </section>
-        <section className="card session-panel trend-detail" aria-labelledby="focused-trend-heading">
+        <section id="focused-trend" className="card session-panel trend-detail" aria-labelledby="focused-trend-heading">
           <div className="session-panel-heading trend-detail-heading">
             <div>
-              <p className="eyebrow">Focused Variable Node</p>
+              <p className="eyebrow">Update history</p>
               <h2 id="focused-trend-heading">{selected ? name(selected) : "No Observed Variable Node selected"}</h2>
               {selected && <p className="endpoint">{selected}</p>}
             </div>
@@ -239,7 +240,7 @@ export function SessionTrendScreen({ snapshot, resynchronizing, selectedNodeId }
               <table>
                 <thead>
                   <tr>
-                    <th scope="col">Time</th>
+                    <th scope="col">Observed time</th>
                     <th scope="col">Value</th>
                     <th scope="col">Status</th>
                   </tr>
@@ -256,7 +257,11 @@ export function SessionTrendScreen({ snapshot, resynchronizing, selectedNodeId }
               </table>
             </div>
           ) : (
-            <p className="session-empty">Waiting for Live Value updates for the focused Variable Node.</p>
+            <p className="session-empty">
+              {selected
+                ? "Waiting for Live Value updates for the focused Variable Node."
+                : "Select an observed Variable Node to view its updates."}
+            </p>
           )}
         </section>
       </div>
