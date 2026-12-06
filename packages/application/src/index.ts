@@ -583,6 +583,7 @@ function indexSearchCandidate(index: Map<string, SearchCandidate>, candidate: Se
   index.set(candidate.nodeId, {
     ...existing,
     ...candidate,
+    ...((candidate.nodeClass ?? existing?.nodeClass) ? { nodeClass: candidate.nodeClass ?? existing?.nodeClass } : {}),
     ...(existing?.explicitBrowse === true || candidate.explicitBrowse === true ? { explicitBrowse: true } : {}),
     ...(distances.length > 0 ? { distance: Math.min(...distances) } : {}),
   });
@@ -847,6 +848,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
     for (const reference of result.references) {
       indexSearchCandidate(indexed, {
         nodeId: reference.nodeId,
+        nodeClass: reference.nodeClass,
         browseName: reference.browseName.name,
         displayName: reference.displayName.text,
         explicitBrowse: false,
@@ -878,6 +880,52 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
     );
     return result;
   };
+
+  const browse = (request: OpcUaBrowseRequest, showInExplorer: boolean): Promise<OpcUaBrowseResult> =>
+    serialized(async () => {
+      const currentSession = requireSession();
+      const generation = state.connection.connectionGeneration;
+      if (browseRequests >= config.shallowBrowseRequestBudget) {
+        update((current) => ({ ...current, search: { ...current.search, coverage: "incomplete" } }), "search-changed");
+        return state.browsed?.nodeId === request.nodeId
+          ? { ...state.browsed, truncated: true }
+          : {
+              nodeId: request.nodeId,
+              references: [],
+              status: { name: "Good", value: 0 },
+              requests: 0,
+              truncated: true,
+            };
+      }
+      const now = dependencies.clock.now().getTime();
+      if (lastShallowBrowseAt !== undefined && now - lastShallowBrowseAt < config.shallowBrowseIntervalMilliseconds)
+        throw new ApplicationError("browse_budget_exhausted", "Rate-Limited Browsing is available again shortly.");
+      browseRequests += 1;
+      lastShallowBrowseAt = now;
+      const result = await currentSession.browse({ ...request, maxRequests: 1 });
+      if (session !== currentSession || state.connection.connectionGeneration !== generation)
+        throw new ApplicationError("connection_required", "The OPC UA connection changed during browsing.");
+      update(
+        (current) => ({
+          ...current,
+          search: { ...current.search, requests: browseRequests, coverage: "incomplete" },
+        }),
+        "search-changed",
+      );
+      const distance = (shallowBrowseDistances.get(request.nodeId) ?? indexed.get(request.nodeId)?.distance ?? 0) + 1;
+      if (showInExplorer) update((current) => ({ ...current, browsed: result }), "search-changed");
+      for (const reference of result.references) {
+        indexSearchCandidate(indexed, {
+          nodeId: reference.nodeId,
+          nodeClass: reference.nodeClass,
+          browseName: reference.browseName.name,
+          displayName: reference.displayName.text,
+          explicitBrowse: true,
+          distance,
+        });
+      }
+      return result;
+    });
 
   const facade: ApplicationFacade = {
     snapshot: () => state,
@@ -953,53 +1001,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
           throw new ApplicationError("connection_required", "An OPC UA connection is required.");
         if (state.safety.readOnly !== readOnly) markSafety(readOnly);
       }),
-    browse: (request) =>
-      serialized(async () => {
-        const currentSession = requireSession();
-        const generation = state.connection.connectionGeneration;
-        if (browseRequests >= config.shallowBrowseRequestBudget) {
-          update(
-            (current) => ({ ...current, search: { ...current.search, coverage: "incomplete" } }),
-            "search-changed",
-          );
-          return state.browsed?.nodeId === request.nodeId
-            ? { ...state.browsed, truncated: true }
-            : {
-                nodeId: request.nodeId,
-                references: [],
-                status: { name: "Good", value: 0 },
-                requests: 0,
-                truncated: true,
-              };
-        }
-        const now = dependencies.clock.now().getTime();
-        if (lastShallowBrowseAt !== undefined && now - lastShallowBrowseAt < config.shallowBrowseIntervalMilliseconds)
-          throw new ApplicationError("browse_budget_exhausted", "Rate-Limited Browsing is available again shortly.");
-        browseRequests += 1;
-        lastShallowBrowseAt = now;
-        const result = await currentSession.browse({ ...request, maxRequests: 1 });
-        if (session !== currentSession || state.connection.connectionGeneration !== generation)
-          throw new ApplicationError("connection_required", "The OPC UA connection changed during browsing.");
-        update(
-          (current) => ({
-            ...current,
-            search: { ...current.search, requests: browseRequests, coverage: "incomplete" },
-          }),
-          "search-changed",
-        );
-        const distance = (shallowBrowseDistances.get(request.nodeId) ?? indexed.get(request.nodeId)?.distance ?? 0) + 1;
-        update((current) => ({ ...current, browsed: result }), "search-changed");
-        for (const reference of result.references) {
-          indexSearchCandidate(indexed, {
-            nodeId: reference.nodeId,
-            browseName: reference.browseName.name,
-            displayName: reference.displayName.text,
-            explicitBrowse: true,
-            distance,
-          });
-        }
-        return result;
-      }),
+    browse: (request) => browse(request, true),
     read: async (request): Promise<OpcUaReadResult | OpcUaReadResult[]> => {
       const currentSession = requireSession();
       const generation = state.connection.connectionGeneration;
@@ -1087,13 +1089,13 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
         const result = source.search.results.find((candidate) => candidate.nodeId === nodeId);
         let browseResult;
         try {
-          browseResult = await facade.browse({ nodeId });
+          browseResult = await browse({ nodeId }, false);
         } catch (error) {
           if (!(error instanceof ApplicationError) || error.code !== "browse_budget_exhausted") throw error;
           await new Promise<void>((resolve) => timers.setTimeout(resolve, 1_000));
           if (!isCurrentSession(currentSession, generation))
             throw new ApplicationError("connection_required", "The OPC UA connection changed during inspection.");
-          browseResult = await facade.browse({ nodeId });
+          browseResult = await browse({ nodeId }, false);
         }
         if (!isCurrentSession(currentSession, generation))
           throw new ApplicationError("connection_required", "The OPC UA connection changed during inspection.");

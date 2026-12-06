@@ -44,6 +44,9 @@ function render(resynchronizing: boolean, controllerRole: "observer" | "controll
 describe("VariableObservation", () => {
   it("shows metadata, out-of-range Live Value and Session Trend without observer mutation controls", () => {
     const html = render(false);
+    expect(html).toContain('class="inspection-details"');
+    expect(html).toContain('aria-labelledby="inspection-metadata-heading"');
+    expect(html).toContain('aria-labelledby="inspection-timestamps-heading"');
     expect(html).toContain("Out of range");
     expect(html).toContain("Session Trend");
     expect(html).toContain("Temperature: 42");
@@ -56,5 +59,62 @@ describe("VariableObservation", () => {
     const html = render(true, "controller");
     expect(html).toContain("Temperature: 42 · Stale Value");
     expect(html).toContain("Remove");
+  });
+
+  it("marks retained inspection and Watchlist values stale when the inspection is stale", () => {
+    const inspection = snapshot.inspections[nodeId]!;
+    const html = renderToStaticMarkup(
+      <VariableObservation
+        snapshot={{ ...snapshot, inspections: { [nodeId]: { ...inspection, stale: true } } }}
+        selectedNodeId={nodeId}
+        selectedNode={snapshot.nodes[0]}
+        resynchronizing={false}
+        controllerRole="observer"
+        working={false}
+        onSelect={() => undefined}
+        onAddToWatchlist={() => undefined}
+        onRemoveFromWatchlist={() => undefined}
+      />,
+    );
+    expect(html).toContain("<dt>Value freshness</dt><dd>Stale Value</dd>");
+    expect(html).toContain("Temperature: 42 · Stale Value");
+    expect(html).not.toContain("Current");
+  });
+
+  it("does not report freshness as current when no Live Value is available", () => {
+    const html = renderToStaticMarkup(
+      <VariableObservation
+        snapshot={{ ...snapshot, inspections: {}, trends: {} }}
+        selectedNodeId={nodeId}
+        selectedNode={snapshot.nodes[0]}
+        resynchronizing={false}
+        controllerRole="observer"
+        working={false}
+        onSelect={() => undefined}
+        onAddToWatchlist={() => undefined}
+        onRemoveFromWatchlist={() => undefined}
+      />,
+    );
+    expect(html).toContain("No Live Value");
+    expect(html).toContain("Freshness unavailable");
+    expect(html).not.toContain("Current");
+  });
+  it("does not infer an in-range state from metadata without a Live Value", () => {
+    const inspection = snapshot.inspections[nodeId]!;
+    const html = renderToStaticMarkup(
+      <VariableObservation
+        snapshot={{ ...snapshot, inspections: { [nodeId]: { ...inspection, liveValue: undefined } } }}
+        selectedNodeId={nodeId}
+        selectedNode={snapshot.nodes[0]}
+        resynchronizing={false}
+        controllerRole="observer"
+        working={false}
+        onSelect={() => undefined}
+        onAddToWatchlist={() => undefined}
+        onRemoveFromWatchlist={() => undefined}
+      />,
+    );
+    expect(html).toContain("<dt>Out-of-range state</dt><dd>Unavailable</dd>");
+    expect(html).not.toContain("Within range");
   });
 });

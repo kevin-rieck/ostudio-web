@@ -8,7 +8,8 @@ import {
 const password = "correct horse battery staple";
 
 async function ensureController(page: import("@playwright/test").Page): Promise<void> {
-  await expect(page.getByRole("heading", { name: "Watchlist" })).toBeVisible();
+  await page.getByRole("link", { name: "Connection Manager", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Connect to an OPC UA Server" })).toBeVisible();
   const controller = page.getByText(/(?:connected|disconnected) · Controller · Read-Only Mode/);
   const recover = page.getByRole("button", { name: "Recover control", exact: true });
   const takeover = page.getByRole("button", { name: "Take over control", exact: true });
@@ -85,8 +86,8 @@ test("controller inspects and watches a Variable Node while observers follow, st
     await page.getByLabel("Admin password").fill(password);
     await page.getByRole("button", { name: "Sign in" }).click();
     await establishDisconnectedController(page);
-    await page.getByLabel("Endpoint URL").fill(fixture.endpointUrl);
-    await page.getByRole("button", { name: "Discover endpoints" }).click();
+    await page.getByLabel("Endpoint URL", { exact: true }).fill(fixture.endpointUrl);
+    await page.getByRole("button", { name: "Discover advertised endpoints" }).click();
     await page.getByRole("button", { name: "Connect anonymously" }).click();
     await expect(page.getByText("SecurityPolicy None: OPC UA Server identity is unverified.")).toBeVisible();
     const objectAdd = await page.evaluate(async () => {
@@ -124,12 +125,12 @@ test("controller inspects and watches a Variable Node while observers follow, st
         body: JSON.stringify({ nodeId: "ns=1;s=Temperature" }),
       });
     }, generation);
+    await page.getByRole("link", { name: "Address Space", exact: true }).click();
     await page.waitForTimeout(1_100);
     await page.getByRole("button", { name: "Browse", exact: true }).click();
-    await page.getByRole("button", { name: "Objects", exact: true }).click();
     await page.waitForTimeout(1_100);
-    await page.getByRole("button", { name: "Browse", exact: true }).click();
-    await page.getByRole("button", { name: "Temperature", exact: true }).click();
+    await page.getByRole("button", { name: "Objects · Object", exact: true }).click();
+    await page.getByRole("button", { name: "Temperature · Variable", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Variable Node Inspection" })).toBeVisible();
     await expect(page.getByRole("definition").filter({ hasText: "ns=1;s=Temperature" })).toBeVisible();
     await expect(page.getByText("21.5", { exact: true })).toBeVisible();
@@ -189,6 +190,7 @@ test("controller inspects and watches a Variable Node while observers follow, st
     await other.getByLabel("Admin password").fill(password);
     await other.getByRole("button", { name: "Sign in" }).click();
     await expect(other.getByText(/connected · Observer/)).toBeVisible();
+    await other.getByRole("link", { name: "Address Space", exact: true }).click();
     await expect(other.getByRole("button", { name: /Temperature: 21\.5/ })).toBeVisible();
     await expect(other.getByRole("button", { name: "Add to Watchlist" })).toHaveCount(0);
     await expect(other.getByRole("button", { name: "Remove", exact: true })).toHaveCount(0);
@@ -202,8 +204,10 @@ test("controller inspects and watches a Variable Node while observers follow, st
     await expect(other.getByRole("button", { name: /Temperature: 23\.75/ })).toBeVisible({ timeout: 15_000 });
     variable.setValue(41);
     await expect(page.getByRole("button", { name: /Temperature: 41(?: ·|$)/ })).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByText(/connected · Controller · Read-Only Mode/)).toBeVisible();
-    await expect(other.getByText(/connected · Observer · Read-Only Mode/)).toBeVisible();
+    await expect(page.getByText(/connected · Controller/)).toBeVisible();
+    await expect(other.getByText(/connected · Observer/)).toBeVisible();
+    await expect(page.getByText("connected · Read-Only Mode", { exact: true })).toBeVisible();
+    await expect(other.getByText("connected · Read-Only Mode", { exact: true })).toBeVisible();
 
     let releaseSnapshot!: () => void;
     let snapshotCaptured!: () => void;
@@ -239,7 +243,8 @@ test("controller inspects and watches a Variable Node while observers follow, st
     });
     await expect(page.getByRole("button", { name: /Temperature: 42/ })).toBeVisible();
     await expect(page.getByText("Out of range", { exact: true })).toBeVisible();
-    await expect(page.getByText(/connected · Controller · Read-Only Mode/)).toBeVisible();
+    await expect(page.getByText(/connected · Controller/)).toBeVisible();
+    await expect(page.getByText("connected · Read-Only Mode", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "Remove", exact: true }).click();
     await expect(page.getByText("No Variable Nodes are in the Watchlist.")).toBeVisible();

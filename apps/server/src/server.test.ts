@@ -125,6 +125,42 @@ describe("server routes", () => {
     ).toBe(200);
   });
 
+  it("returns a sanitized browse rate-limit code without exposing other runtime errors", async () => {
+    let failure: unknown = { code: "browse_budget_exhausted", message: "secret runtime details" };
+    const browse = vi.fn(async () => {
+      throw failure;
+    });
+    server = await createServer({ env: developmentEnvironment, runtime: { browse } });
+    const login = await server.inject({
+      method: "POST",
+      url: "/api/v1/auth/login",
+      headers: { origin: "http://localhost:8080" },
+      payload: { username: "admin", password: "correct horse battery staple" },
+    });
+    const headers = { origin: "http://localhost:8080", cookie: String(login.headers["set-cookie"]) };
+    await server.inject({ method: "POST", url: "/api/v1/controller/attach", headers });
+    const request = () =>
+      server!.inject({
+        method: "POST",
+        url: "/api/v1/address-space/browse?controllerGeneration=1",
+        headers,
+        payload: { nodeId: "i=85" },
+      });
+    const limited = await request();
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json()).toMatchObject({
+      code: "browse_budget_exhausted",
+      message: "Rate-Limited Browsing is available again shortly.",
+    });
+    expect(limited.body).not.toContain("secret runtime details");
+    failure = new Error("secret runtime details");
+    const other = await request();
+    expect(other.statusCode).toBe(502);
+    expect(other.json()).toMatchObject({ code: "operation_failed" });
+    expect(other.body).not.toContain("secret runtime details");
+    expect(browse).toHaveBeenCalledTimes(2);
+  });
+
   it("manages Saved Connections through authenticated controller routes", async () => {
     const calls: string[] = [];
     let savedEndpoint = "";

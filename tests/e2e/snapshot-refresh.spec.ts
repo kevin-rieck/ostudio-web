@@ -83,7 +83,7 @@ test("slow snapshots progress during events and interrupted responses stay stale
     });
   });
 
-  await page.goto("/");
+  await page.goto("/#address-space");
   const watch = page.getByRole("button", { name: /Temperature:/ });
   await expect(watch).toBeVisible();
   await page.waitForTimeout(400);

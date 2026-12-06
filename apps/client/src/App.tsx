@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { VariableObservation } from "./VariableObservation.js";
+import { ConnectionManager, EndpointDiscovery, ServerExplorer } from "./WorkspaceScreens.js";
+import { DiagnosticReportScreen, SessionTrendScreen, WatchlistScreen } from "./SessionScreens.js";
 import {
   ApiClientError,
   createApiClient,
   type DiagnosticReport,
+  type DiscoveredEndpoint,
   type EndpointDiscoveryResult,
   type SavedConnection,
   type Snapshot,
@@ -26,6 +28,53 @@ function failureMessage(error: unknown, fallback: string): string {
   return error instanceof ApiClientError ? error.message : fallback;
 }
 
+function NavIcon({ name }: { name: "connections" | "address" | "search" | "watchlist" | "trend" | "diagnostics" }) {
+  const paths = {
+    connections: (
+      <>
+        <path d="M5 3v18M12 3v18M19 3v18" />
+        <path d="M3 7h4v4H3zM10 13h4v4h-4zM17 7h4v4h-4z" />
+      </>
+    ),
+    address: (
+      <>
+        <path d="M4 3h6v6H4zM14 15h6v6h-6zM14 3h6v6h-6zM7 9v9h7M17 9v6" />
+      </>
+    ),
+    search: (
+      <>
+        <circle cx="10" cy="10" r="6" />
+        <path d="m15 15 5 5" />
+      </>
+    ),
+    watchlist: (
+      <>
+        <path d="M4 3h16v18H4zM8 17v-4M12 17V8M16 17v-7" />
+      </>
+    ),
+    trend: <path d="m3 17 5-5 4 3 8-9" />,
+    diagnostics: (
+      <>
+        <path d="M3 4h18v16H3zM7 9l3 3-3 3M12 16h5" />
+      </>
+    ),
+  };
+  return (
+    <svg
+      className="nav-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {paths[name]}
+    </svg>
+  );
+}
+
 export function App() {
   const [authenticated, setAuthenticated] = useState(false);
   const [username, setUsername] = useState("admin");
@@ -36,10 +85,28 @@ export function App() {
   const [resynchronizing, setResynchronizing] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string>();
   const controllerRole = snapshot?.controller.role ?? "observer";
-  const [discovery, setDiscovery] = useState<EndpointDiscoveryResult>();
+  const [discovery, setDiscovery] = useState<{ requestedUrl: string; result: EndpointDiscoveryResult }>();
+  const [managerDiscovery, setManagerDiscovery] = useState<{
+    id: string;
+    endpoint: string;
+    result: EndpointDiscoveryResult;
+  }>();
+  const [endpointUrl, setEndpointUrl] = useState("");
+  const [workspaceLocation, setWorkspaceLocation] = useState(window.location.hash || "#connections");
   const [savedConnections, setSavedConnections] = useState<SavedConnection[]>([]);
+  const savedConnectionsRevision = useRef(0);
   const [storageMode, setStorageMode] = useState<"durable" | "ephemeral">("durable");
   const [savedDraft, setSavedDraft] = useState<SavedConnection>(emptySavedConnection);
+  const [connectionDialogOpen, setConnectionDialogOpen] = useState(false);
+  const [selectedConnectionId, setSelectedConnectionId] = useState<string>();
+  const connectionDialog = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dialog = connectionDialog.current;
+    if (!dialog) return;
+    if (connectionDialogOpen && !dialog.open) dialog.showModal();
+    if (!connectionDialogOpen && dialog.open) dialog.close();
+  }, [connectionDialogOpen]);
 
   const [savedSecret, setSavedSecret] = useState<SavedConnectionSecret>();
   const [diagnostics, setDiagnostics] = useState<DiagnosticReport>([]);
@@ -50,6 +117,12 @@ export function App() {
   const controllerControls = useRef<{ setGeneration(generation: number): void; startRenewal(): void } | undefined>(
     undefined,
   );
+
+  useEffect(() => {
+    const updateLocation = (): void => setWorkspaceLocation(window.location.hash || "#connections");
+    window.addEventListener("hashchange", updateLocation);
+    return () => window.removeEventListener("hashchange", updateLocation);
+  }, []);
 
   useEffect(() => {
     void api
@@ -94,6 +167,7 @@ export function App() {
         while (!stopped) {
           const revision = snapshotRevision;
           const interruption = interruptionRevision;
+          const savedRevision = savedConnectionsRevision.current;
           const [current, report, saved] = await Promise.all([
             api.getSnapshot(),
             api.getDiagnosticReport(),
@@ -102,8 +176,10 @@ export function App() {
           if (stopped) return current;
           if (interruption !== interruptionRevision) continue;
           setDiagnostics(report);
-          setSavedConnections(saved.savedConnections);
-          setStorageMode(saved.mode);
+          if (savedRevision === savedConnectionsRevision.current) {
+            setSavedConnections(saved.savedConnections);
+            setStorageMode(saved.mode);
+          }
           setSnapshot(current);
           if (eventStreamHealthy.current && navigator.onLine) setResynchronizing(false);
           controllerGeneration = current.controller.controllerGeneration;
@@ -255,26 +331,31 @@ export function App() {
   }
 
   async function discoverEndpoints(): Promise<void> {
+    setDiscovery(undefined);
     await withWorking(async () => {
-      const result = await api.discoverOpcUaEndpoints(
-        { endpointUrl: savedDraft.endpoint },
-        snapshot!.controller.controllerGeneration,
-      );
-      setDiscovery(result);
+      const result = await api.discoverOpcUaEndpoints({ endpointUrl }, snapshot!.controller.controllerGeneration);
+      setDiscovery({ requestedUrl: endpointUrl, result });
     }, "Endpoint discovery failed.");
   }
 
+  function configureEndpoint(endpoint: DiscoveredEndpoint, connection = emptySavedConnection()): void {
+    setSavedDraft({
+      ...connection,
+      endpoint: endpoint.endpointUrl,
+      securityMode: endpoint.securityMode,
+      securityPolicy: endpoint.securityPolicyUri,
+      serverCertificatePin: endpoint.serverCertificateFingerprint,
+    });
+    setSavedSecret(undefined);
+    setMessage(undefined);
+    setConnectionDialogOpen(true);
+  }
+
   async function connect(): Promise<void> {
-    const selected = discovery?.endpoints.find(
-      (endpoint) => endpoint.endpointUrl === savedDraft.endpoint && endpoint.securityMode === "None",
-    );
-    if (!selected) {
-      setMessage("Select a discovered SecurityPolicy None endpoint first.");
-      return;
-    }
+    if (!anonymousEndpoint) return;
     await withWorking(async () => {
       const current = await api.connectOpcUa(
-        { endpointUrl: selected.endpointUrl },
+        { endpointUrl: anonymousEndpoint.endpointUrl },
         snapshot!.controller.controllerGeneration,
       );
       setSnapshot(current);
@@ -285,6 +366,8 @@ export function App() {
   function editSaved(connection: SavedConnection): void {
     setSavedDraft({ ...connection });
     setSavedSecret(undefined);
+    setMessage(undefined);
+    setConnectionDialogOpen(true);
   }
 
   function newSaved(): void {
@@ -308,11 +391,18 @@ export function App() {
         },
         snapshot!.controller.controllerGeneration,
       );
+      savedConnectionsRevision.current += 1;
       setSavedSecret(undefined);
+      setSavedDraft((current) => ({ ...current, id }));
+      setSelectedConnectionId(id);
+      setManagerDiscovery(undefined);
       const saved = await api.listSavedConnections();
       setSavedConnections(saved.savedConnections);
       setStorageMode(saved.mode);
-      setSavedDraft((current) => ({ ...current, id }));
+      setEndpointUrl(
+        saved.savedConnections.find((connection) => connection.id === id)?.endpoint ?? savedDraft.endpoint,
+      );
+      setConnectionDialogOpen(false);
     }, "The Saved Connection could not be saved.");
   }
 
@@ -320,8 +410,12 @@ export function App() {
     if (!window.confirm("Delete this Saved Connection?")) return;
     await withWorking(async () => {
       await api.deleteSavedConnection(id, snapshot!.controller.controllerGeneration);
+      savedConnectionsRevision.current += 1;
       setSavedConnections((current) => current.filter((connection) => connection.id !== id));
       if (savedDraft.id === id) newSaved();
+      setSelectedConnectionId(undefined);
+      setSavedSecret(undefined);
+      setManagerDiscovery(undefined);
     }, "The Saved Connection could not be deleted.");
   }
 
@@ -335,8 +429,8 @@ export function App() {
         snapshot!.controller.controllerGeneration,
       );
       setSnapshot(current);
-      setSavedSecret(undefined);
     }, "The Saved Connection could not be connected.");
+    setSavedSecret(undefined);
   }
 
   async function disconnect(): Promise<void> {
@@ -349,11 +443,22 @@ export function App() {
     }, "The OPC UA Server could not be disconnected.");
   }
 
-  async function browse(): Promise<void> {
-    await withWorking(async () => {
-      await api.browseAddressSpace({ nodeId: browseNodeId }, snapshot!.controller.controllerGeneration);
+  async function browse(nodeId = browseNodeId): Promise<"success" | "rate-limited" | "failed"> {
+    setMessage(undefined);
+    setWorking(true);
+    try {
+      await api.browseAddressSpace({ nodeId }, snapshot!.controller.controllerGeneration);
+      setBrowseNodeId(nodeId);
       setSnapshot(await api.getSnapshot());
-    }, "Address Space browsing failed.");
+      return "success";
+    } catch (error) {
+      setMessage(failureMessage(error, "Address Space browsing failed."));
+      return error instanceof ApiClientError && error.error?.code === "browse_budget_exhausted"
+        ? "rate-limited"
+        : "failed";
+    } finally {
+      setWorking(false);
+    }
   }
 
   async function search(): Promise<void> {
@@ -366,7 +471,7 @@ export function App() {
 
   async function inspectVariable(nodeId: string): Promise<void> {
     setSelectedNodeId(nodeId);
-    if (controllerRole !== "controller" || !snapshot) return;
+    if (controllerRole !== "controller" || !snapshot || snapshot.connection.state !== "connected") return;
     await withWorking(async () => {
       setSnapshot(await api.inspectVariable({ nodeId }, snapshot.controller.controllerGeneration));
       clearResynchronizing();
@@ -412,337 +517,428 @@ export function App() {
       await api.logoutAdmin();
       setAuthenticated(false);
       setPassword("");
+      setSavedSecret(undefined);
+      setDiscovery(undefined);
+      setManagerDiscovery(undefined);
     }, "Sign-out failed.");
   }
 
+  const searchScreen = workspaceLocation === "#search";
+  const explorerScreen = workspaceLocation === "#address-space" || searchScreen;
+  const watchlistScreen = workspaceLocation === "#watchlist-heading";
+  const trendScreen = workspaceLocation === "#session-trend";
+  const diagnosticScreen = workspaceLocation === "#diagnostic-report";
+  const managerScreen = !explorerScreen && !watchlistScreen && !trendScreen && !diagnosticScreen;
   const selectedNode = snapshot?.nodes.find((node) => node.nodeId === selectedNodeId);
+  const advertised = discovery?.requestedUrl === endpointUrl ? discovery.result : undefined;
+  const anonymousEndpoint = advertised?.endpoints.find(
+    (endpoint) => endpoint.endpointUrl === endpointUrl && endpoint.securityMode === "None",
+  );
+  const endpointDiscovery = controllerRole === "controller" && (
+    <EndpointDiscovery
+      endpointUrl={endpointUrl}
+      working={working}
+      canConnect={Boolean(anonymousEndpoint) && snapshot?.connection.state === "disconnected"}
+      onChange={(value) => {
+        setEndpointUrl(value);
+        setDiscovery(undefined);
+      }}
+      onDiscover={() => void discoverEndpoints()}
+      onConnect={() => void connect()}
+    />
+  );
   const clearResynchronizing = (): void => {
     if (eventStreamHealthy.current && navigator.onLine) setResynchronizing(false);
   };
 
   return (
-    <main className="shell">
-      <p className="eyebrow">OPC UA Studio</p>
-      <h1>Web workspace ready</h1>
-      {insecureDevelopment && (
-        <p className="warning" role="status">
-          Insecure development mode is enabled. Do not expose this server publicly.
-        </p>
-      )}
+    <div className={authenticated ? "app" : "login-page"}>
       {authenticated ? (
         <>
-          <h2>Troubleshooting Session</h2>
-          <p role="status">
-            {snapshot?.connection.state ?? "disconnected"} ·{" "}
-            {controllerRole === "controller" ? "Controller" : "Observer"} · Read-Only Mode
-          </p>
-          {resynchronizing && (
-            <p className="warning" role="status">
-              Live Values are stale while OPC UA Studio resynchronizes from an authoritative snapshot.
-            </p>
-          )}
-          {controllerRole === "observer" &&
-            (snapshot?.controller.recoverable ? (
-              <button type="button" onClick={() => void recoverControl()} disabled={working}>
-                Recover control
-              </button>
-            ) : (
-              <button type="button" onClick={() => void takeOver()} disabled={working}>
-                Take over control
-              </button>
-            ))}
-          {snapshot?.connection.state === "connected" && snapshot.connection.identityStatus === "unverified" && (
-            <p className="warning" role="alert">
-              SecurityPolicy None: OPC UA Server identity is unverified.
-            </p>
-          )}
-          {storageMode === "ephemeral" && (
-            <p className="warning" role="alert">
-              Ephemeral mode is enabled. Saved Connections will be lost when the server stops.
-            </p>
-          )}
-          {controllerRole === "controller" && (
-            <section aria-labelledby="saved-connections-heading">
-              <h3 id="saved-connections-heading">Saved Connections</h3>
-              {savedDraft.certificateReviewRequired && (
-                <div className="warning" role="alert">
-                  <p>
-                    This Saved Connection contains legacy certificate details. Review the endpoint, security settings,
-                    and server certificate SHA-256 pin before accepting and saving.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={working}
-                    onClick={() => setSavedDraft((current) => ({ ...current, certificateReviewRequired: false }))}
+          <div className="workspace">
+            <aside className="sidebar">
+              <div className="sidebar-brand">
+                <span className="sidebar-brand-icon" aria-hidden="true">
+                  <svg
+                    className="nav-icon"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    aria-hidden="true"
                   >
-                    Accept reviewed certificate details
-                  </button>
+                    <rect x="3" y="3" width="18" height="18" rx="1" />
+                    <path d="M3 11h18M6 7h2M6 15h2" />
+                  </svg>
+                </span>
+                <div>
+                  <strong>OPC UA Studio</strong>
+                  <p>
+                    <span
+                      className={snapshot?.connection.state === "connected" ? "status-dot connected" : "status-dot"}
+                    />
+                    {snapshot?.connection.state === "connected"
+                      ? snapshot.connection.endpoint
+                      : (snapshot?.connection.state ?? "Loading session…")}
+                  </p>
                 </div>
-              )}
-              {savedConnections.length > 0 && (
-                <ul aria-label="Saved Connections">
-                  {savedConnections.map((connection) => (
-                    <li key={connection.id}>
-                      <span>
-                        {connection.name} · {connection.endpoint}
-                        {connection.certificateReviewRequired && (
-                          <strong role="status"> · Certificate review required</strong>
-                        )}
-                      </span>{" "}
-                      <button
-                        type="button"
-                        onClick={() => void connectSaved(connection)}
-                        disabled={working || connection.certificateReviewRequired === true}
-                      >
-                        Reconnect
-                      </button>{" "}
-                      <button type="button" onClick={() => editSaved(connection)} disabled={working}>
-                        Edit
-                      </button>{" "}
-                      <button type="button" onClick={() => void deleteSaved(connection.id)} disabled={working}>
-                        Delete
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <label>
-                Saved Connection name
-                <input
-                  value={savedDraft.name}
-                  onChange={(event) => setSavedDraft((current) => ({ ...current, name: event.target.value }))}
-                />
-              </label>
-              <label>
-                Security policy
-                <input
-                  value={savedDraft.securityPolicy}
-                  onChange={(event) => setSavedDraft((current) => ({ ...current, securityPolicy: event.target.value }))}
-                />
-              </label>
-              <label>
-                Security mode
-                <select
-                  value={savedDraft.securityMode}
-                  onChange={(event) =>
-                    setSavedDraft((current) => ({
-                      ...current,
-                      securityMode: event.target.value as SavedConnection["securityMode"],
-                    }))
-                  }
-                >
-                  <option value="None">None</option>
-                  <option value="Sign">Sign</option>
-                  <option value="SignAndEncrypt">Sign and Encrypt</option>
-                </select>
-              </label>
-              <label>
-                Server certificate SHA-256 pin (required for secure connections)
-                <input
-                  value={savedDraft.serverCertificatePin ?? ""}
-                  onChange={(event) =>
-                    setSavedDraft((current) => ({ ...current, serverCertificatePin: event.target.value }))
-                  }
-                />
-              </label>
-              <label>
-                Username (optional)
-                <input
-                  value={savedDraft.username ?? ""}
-                  onChange={(event) => setSavedDraft((current) => ({ ...current, username: event.target.value }))}
-                  autoComplete="off"
-                />
-              </label>
-              <label>
-                Password (never saved)
-                <input
-                  type="password"
-                  value={savedSecretForTarget(savedSecret, savedDraft.id) ?? ""}
-                  onChange={(event) => setSavedSecret({ targetId: savedDraft.id, value: event.target.value })}
-                  autoComplete="new-password"
-                />
-              </label>
-              <div className="actions">
-                <button
-                  type="button"
-                  onClick={() => void saveSaved()}
-                  disabled={working || !savedDraft.name || !savedDraft.endpoint}
-                >
-                  Save Saved Connection
-                </button>
-                <button type="button" onClick={newSaved} disabled={working}>
-                  New
-                </button>
               </div>
-            </section>
-          )}
-          {controllerRole === "controller" && (
-            <section aria-labelledby="connection-heading">
-              <h3 id="connection-heading">OPC UA Server connection</h3>
-              <label>
-                Endpoint URL
-                <input
-                  value={savedDraft.endpoint}
-                  onChange={(event) => setSavedDraft((current) => ({ ...current, endpoint: event.target.value }))}
-                  placeholder="opc.tcp://localhost:4840"
+              <nav className="sidebar-nav" aria-label="Workspace">
+                <a href="#connections" aria-current={managerScreen ? "location" : undefined}>
+                  <NavIcon name="connections" /> Connection Manager
+                </a>
+                <a href="#address-space" aria-current={workspaceLocation === "#address-space" ? "location" : undefined}>
+                  <NavIcon name="address" /> Address Space
+                </a>
+                <a href="#search" aria-current={searchScreen ? "location" : undefined}>
+                  <NavIcon name="search" /> Search
+                </a>
+                <a href="#watchlist-heading" aria-current={watchlistScreen ? "location" : undefined}>
+                  <NavIcon name="watchlist" /> Watchlist
+                </a>
+                <a href="#session-trend" aria-current={trendScreen ? "location" : undefined}>
+                  <NavIcon name="trend" /> Session Trend
+                </a>
+                <a
+                  className="diagnostic-link"
+                  href="#diagnostic-report"
+                  aria-current={diagnosticScreen ? "location" : undefined}
+                >
+                  <NavIcon name="diagnostics" /> Diagnostic Logs
+                </a>
+              </nav>
+            </aside>
+            <div className="workspace-content">
+              <header className="topbar">
+                <strong>OPC UA Studio</strong>
+                <form
+                  className="header-search"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (searchQuery.trim() && !working) void search();
+                  }}
+                >
+                  <NavIcon name="search" />
+                  <input
+                    aria-label="Search Address Space from header"
+                    placeholder="Search Address Space..."
+                    value={searchQuery}
+                    maxLength={256}
+                    disabled={snapshot?.connection.state !== "connected" || controllerRole !== "controller"}
+                    onChange={(event) => setSearchQuery(event.target.value)}
+                    onFocus={() => {
+                      window.location.hash = "#search";
+                    }}
+                  />
+                </form>
+                <span
+                  className={`topbar-session${snapshot?.connection.state === "connected" ? (snapshot.safety.readOnly ? " read-only-badge" : " changes-badge") : ""}`}
+                >
+                  {snapshot?.connection.state ?? "Loading session…"}
+                  {snapshot && ` · ${snapshot.safety.readOnly ? "Read-Only Mode" : "Read-Only Mode Off"}`}
+                </span>
+                {snapshot?.connection.state === "connected" && controllerRole === "controller" ? (
+                  <button type="button" className="secondary" disabled={working} onClick={() => void disconnect()}>
+                    Disconnect
+                  </button>
+                ) : snapshot?.connection.state !== "connected" ? (
+                  <a className="header-connect" href="#connections">
+                    Connect
+                  </a>
+                ) : null}
+                <button type="button" className="topbar-action" onClick={() => void logout()} disabled={working}>
+                  Sign out
+                </button>
+              </header>
+              {insecureDevelopment && (
+                <p className="warning workspace-notice" role="status">
+                  Insecure development mode is enabled. Do not expose this server publicly.
+                </p>
+              )}
+              {snapshot?.connection.state === "connected" && snapshot.connection.identityStatus === "unverified" && (
+                <p className="warning workspace-notice" role="status">
+                  SecurityPolicy None: OPC UA Server identity is unverified.
+                </p>
+              )}
+              {resynchronizing && !explorerScreen && (
+                <p className="warning workspace-notice" role="status">
+                  Live Values are stale while OPC UA Studio resynchronizes from an authoritative snapshot.
+                </p>
+              )}
+              {managerScreen && (
+                <ConnectionManager
+                  snapshot={snapshot}
+                  connections={savedConnections}
+                  endpointDiscovery={endpointDiscovery}
+                  advertised={controllerRole === "controller" ? advertised : undefined}
+                  onConfigure={configureEndpoint}
+                  storageMode={storageMode}
+                  selectedId={selectedConnectionId}
+                  secret={savedSecret}
+                  discovery={
+                    managerDiscovery &&
+                    (
+                      savedConnections.find((connection) => connection.id === selectedConnectionId) ??
+                      savedConnections[0]
+                    )?.id === managerDiscovery.id &&
+                    savedConnections.find((connection) => connection.id === managerDiscovery.id)?.endpoint ===
+                      managerDiscovery.endpoint
+                      ? managerDiscovery.result
+                      : undefined
+                  }
+                  message={connectionDialogOpen ? undefined : message}
+                  working={working}
+                  onSelect={(connection) => {
+                    setSelectedConnectionId(connection.id);
+                    setSavedSecret(undefined);
+                    setManagerDiscovery(undefined);
+                    setMessage(undefined);
+                  }}
+                  onSecret={setSavedSecret}
+                  onCreate={() => {
+                    newSaved();
+                    setMessage(undefined);
+                    setConnectionDialogOpen(true);
+                  }}
+                  onEdit={editSaved}
+                  onDelete={(id) => void deleteSaved(id)}
+                  onConnect={(connection) => void connectSaved(connection)}
+                  onDisconnect={() => void disconnect()}
+                  onControl={() => void (snapshot?.controller.recoverable ? recoverControl() : takeOver())}
+                  onDiscover={(connection) => {
+                    setManagerDiscovery(undefined);
+                    void withWorking(async () => {
+                      const result = await api.discoverOpcUaEndpoints(
+                        { endpointUrl: connection.endpoint },
+                        snapshot!.controller.controllerGeneration,
+                      );
+                      setManagerDiscovery({ id: connection.id, endpoint: connection.endpoint, result });
+                    }, "Endpoint discovery failed.");
+                  }}
+                  onUseEndpoint={(connection, endpoint) => configureEndpoint(endpoint, connection)}
                 />
-              </label>
-              <div className="actions">
-                <button
-                  type="button"
-                  onClick={() => void discoverEndpoints()}
-                  disabled={working || !savedDraft.endpoint}
-                >
-                  Discover endpoints
-                </button>
-                <button type="button" onClick={() => void connect()} disabled={working || !discovery}>
-                  Connect anonymously
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void disconnect()}
-                  disabled={working || snapshot?.connection.state !== "connected"}
-                >
-                  Disconnect
-                </button>
+              )}
+              <ServerExplorer
+                key={`${snapshot?.connection.state}-${snapshot?.connection.endpoint ?? ""}`}
+                visible={explorerScreen}
+                searchOnly={searchScreen}
+                snapshot={snapshot}
+                selectedNodeId={selectedNodeId}
+                selectedNode={selectedNode}
+                resynchronizing={resynchronizing}
+                working={working}
+                message={message}
+                browseNodeId={browseNodeId}
+                searchQuery={searchQuery}
+                onBrowseNodeId={setBrowseNodeId}
+                onSearchQuery={setSearchQuery}
+                onBrowse={browse}
+                onSearch={() => void search()}
+                onInspect={(id) => void inspectVariable(id)}
+                onAdd={(id) => void addToWatchlist(id)}
+                onRemove={(id) => void removeFromWatchlist(id)}
+                onControl={() => void (snapshot?.controller.recoverable ? recoverControl() : takeOver())}
+                onCopyError={() => setMessage("Node identifier could not be copied.")}
+              />
+              {watchlistScreen && (
+                <WatchlistScreen
+                  snapshot={snapshot}
+                  resynchronizing={resynchronizing}
+                  working={working}
+                  message={message}
+                  onSelect={(nodeId) => {
+                    void inspectVariable(nodeId);
+                    window.location.hash = "#address-space";
+                  }}
+                  onRemove={(id) => void removeFromWatchlist(id)}
+                />
+              )}
+              {trendScreen && (
+                <SessionTrendScreen
+                  snapshot={snapshot}
+                  resynchronizing={resynchronizing}
+                  selectedNodeId={selectedNodeId}
+                />
+              )}
+              {diagnosticScreen && <DiagnosticReportScreen diagnostics={diagnostics} loading={!snapshot} />}
+            </div>
+          </div>
+          <dialog
+            ref={connectionDialog}
+            className="connection-dialog"
+            aria-labelledby="dialog-title"
+            onCancel={(event) => {
+              if (working) {
+                event.preventDefault();
+                return;
+              }
+              setConnectionDialogOpen(false);
+              setMessage(undefined);
+            }}
+          >
+            <div className="dialog-header">
+              <div className="dialog-icon" aria-hidden="true">
+                ◇
               </div>
-              {discovery && (
-                <ul>
-                  {discovery.endpoints.map((endpoint) => (
-                    <li key={`${endpoint.endpointUrl}-${endpoint.securityMode}-${endpoint.securityPolicyUri}`}>
-                      <button
-                        type="button"
-                        onClick={() => {
+              <div>
+                <h2 id="dialog-title">{savedDraft.id ? "Edit Saved Connection" : "Create Connection"}</h2>
+                <p>Create a Saved Connection without connecting to the server.</p>
+              </div>
+              <button
+                type="button"
+                className="dialog-close secondary"
+                aria-label="Close"
+                disabled={working}
+                onClick={() => {
+                  setConnectionDialogOpen(false);
+                  setMessage(undefined);
+                }}
+              >
+                ×
+              </button>
+            </div>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveSaved();
+              }}
+            >
+              <div className="dialog-body">
+                {message && connectionDialogOpen && (
+                  <p className="error" role="alert">
+                    {message}
+                  </p>
+                )}
+                {savedDraft.certificateReviewRequired && (
+                  <div className="warning" role="alert">
+                    <p>
+                      This Saved Connection contains legacy certificate details. Review the endpoint, security settings,
+                      and server certificate SHA-256 pin before accepting and saving.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={working}
+                      onClick={() => setSavedDraft((current) => ({ ...current, certificateReviewRequired: false }))}
+                    >
+                      Accept reviewed certificate details
+                    </button>
+                  </div>
+                )}
+                <fieldset>
+                  <legend>Server details</legend>
+                  <label>
+                    Saved Connection name *
+                    <input
+                      value={savedDraft.name}
+                      onChange={(event) => setSavedDraft((current) => ({ ...current, name: event.target.value }))}
+                      placeholder="e.g. Packaging Line"
+                      maxLength={256}
+                      required
+                    />
+                  </label>
+                  <label>
+                    Endpoint URL *
+                    <input
+                      value={savedDraft.endpoint}
+                      onChange={(event) => setSavedDraft((current) => ({ ...current, endpoint: event.target.value }))}
+                      placeholder="opc.tcp://localhost:4840"
+                      maxLength={2048}
+                      required
+                    />
+                  </label>
+                </fieldset>
+                <fieldset>
+                  <legend>Security</legend>
+                  <div className="form-row">
+                    <label>
+                      Security policy
+                      <input
+                        value={savedDraft.securityPolicy}
+                        onChange={(event) =>
+                          setSavedDraft((current) => ({ ...current, securityPolicy: event.target.value }))
+                        }
+                        maxLength={256}
+                        required
+                      />
+                    </label>
+                    <label>
+                      Security mode
+                      <select
+                        value={savedDraft.securityMode}
+                        onChange={(event) =>
                           setSavedDraft((current) => ({
                             ...current,
-                            endpoint: endpoint.endpointUrl,
-                            securityMode: endpoint.securityMode,
-                            securityPolicy: endpoint.securityPolicyUri,
-                            serverCertificatePin: endpoint.serverCertificateFingerprint,
-                          }));
-                        }}
-                      >
-                        {endpoint.securityMode} · {endpoint.securityPolicyUri}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          )}
-          {controllerRole === "observer" && snapshot?.nodes.length ? (
-            <section aria-label="Address Space">
-              <ul>
-                {snapshot.nodes.map((node) => (
-                  <li key={node.nodeId}>
-                    {node.nodeClass === "Variable" ? (
-                      <button type="button" onClick={() => void inspectVariable(node.nodeId)}>
-                        {node.displayName}
-                      </button>
-                    ) : (
-                      node.displayName
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ) : null}
-          {controllerRole === "controller" && snapshot?.connection.state === "connected" && (
-            <section aria-labelledby="address-space-heading">
-              <h3 id="address-space-heading">Address Space</h3>
-              <div className="actions">
-                <input
-                  value={browseNodeId}
-                  onChange={(event) => setBrowseNodeId(event.target.value)}
-                  aria-label="Node identifier"
-                />
-                <button type="button" onClick={() => void browse()} disabled={working}>
-                  Browse
-                </button>
-              </div>
-              {snapshot.browsed && (
-                <ul>
-                  {snapshot.browsed.references.map((reference) => (
-                    <li key={reference.nodeId}>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          reference.nodeClass === "Variable"
-                            ? void inspectVariable(reference.nodeId)
-                            : setBrowseNodeId(reference.nodeId)
+                            securityMode: event.target.value as SavedConnection["securityMode"],
+                          }))
                         }
                       >
-                        {reference.displayName.text ?? reference.browseName.name ?? reference.nodeId}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <div className="actions">
-                <input
-                  value={searchQuery}
-                  onChange={(event) => setSearchQuery(event.target.value)}
-                  aria-label="Address Space Search"
-                />
-                <button type="button" onClick={() => void search()} disabled={working}>
-                  Search
+                        <option value="None">None</option>
+                        <option value="Sign">Sign</option>
+                        <option value="SignAndEncrypt">Sign and Encrypt</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label>
+                    Server certificate SHA-256 pin
+                    <input
+                      value={savedDraft.serverCertificatePin ?? ""}
+                      onChange={(event) =>
+                        setSavedDraft((current) => ({ ...current, serverCertificatePin: event.target.value }))
+                      }
+                      placeholder="sha256:…"
+                      pattern="sha256:[0-9a-f]{64}"
+                      required={savedDraft.securityMode !== "None" && !savedDraft.certificateReviewRequired}
+                      aria-describedby="pin-help"
+                    />
+                  </label>
+                  <p className="field-help" id="pin-help">
+                    Required for Sign or Sign and Encrypt. With security set to None, server identity is unverified.
+                  </p>
+                </fieldset>
+                <fieldset>
+                  <legend>Authentication</legend>
+                  <label>
+                    Username (optional)
+                    <input
+                      value={savedDraft.username ?? ""}
+                      onChange={(event) => setSavedDraft((current) => ({ ...current, username: event.target.value }))}
+                      placeholder="OPC UA username"
+                      maxLength={256}
+                      autoComplete="off"
+                    />
+                  </label>
+                  <p className="password-notice">Enter the password when reconnecting. It is never saved.</p>
+                </fieldset>
+              </div>
+              <div className="dialog-actions">
+                <span>* Required fields</span>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={working}
+                  onClick={() => {
+                    setConnectionDialogOpen(false);
+                    setMessage(undefined);
+                  }}
+                >
+                  Cancel
+                </button>
+                <button type="submit" disabled={working}>
+                  {savedDraft.id ? "Save Saved Connection" : "Save Connection"}
                 </button>
               </div>
-              {snapshot.search && (
-                <>
-                  <p role="status">
-                    {snapshot.search.results.length} result(s); coverage {snapshot.search.coverage}.
-                  </p>
-                  <ul aria-label="Search matches">
-                    {snapshot.search.results.map((match) => (
-                      <li key={match.nodeId}>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            match.nodeClass === "Variable"
-                              ? void inspectVariable(match.nodeId)
-                              : setBrowseNodeId(match.nodeId)
-                          }
-                        >
-                          {match.displayName ?? match.browseName ?? match.nodeId}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              )}
-            </section>
-          )}
-          {snapshot && (
-            <VariableObservation
-              snapshot={snapshot}
-              selectedNodeId={selectedNodeId}
-              selectedNode={selectedNode}
-              resynchronizing={resynchronizing}
-              controllerRole={controllerRole}
-              working={working}
-              onSelect={setSelectedNodeId}
-              onAddToWatchlist={(nodeId) => void addToWatchlist(nodeId)}
-              onRemoveFromWatchlist={(nodeId) => void removeFromWatchlist(nodeId)}
-            />
-          )}
-          {diagnostics.length > 0 && (
-            <section aria-label="Diagnostics">
-              <ul>
-                {diagnostics.map((record, index) => (
-                  <li key={index}>
-                    {"code" in record ? record.code : record.outcome} · {record.endpoint ?? "OPC UA Server"}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-          <button type="button" onClick={() => void logout()} disabled={working}>
-            Sign out
-          </button>
+            </form>
+          </dialog>
         </>
       ) : (
-        <>
+        <main className="shell">
+          <p className="eyebrow">OPC UA Studio</p>
+          <h1>Web workspace ready</h1>
+          {insecureDevelopment && (
+            <p className="warning" role="status">
+              Insecure development mode is enabled. Do not expose this server publicly.
+            </p>
+          )}
           <h2>Sign in</h2>
           <form onSubmit={login}>
             <label>
@@ -766,13 +962,13 @@ export function App() {
             </label>
             <button type="submit">Sign in</button>
           </form>
-        </>
+          {message && (
+            <p className="error" role="alert">
+              {message}
+            </p>
+          )}
+        </main>
       )}
-      {message && (
-        <p className="error" role="alert">
-          {message}
-        </p>
-      )}
-    </main>
+    </div>
   );
 }

@@ -1035,7 +1035,11 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
         const result = await options.runtime.browse({ nodeId: body.nodeId });
         publishEvent("snapshot-required", { reason: "reconnect" });
         return result;
-      } catch {
+      } catch (error) {
+        if (typeof error === "object" && error !== null && "code" in error && error.code === "browse_budget_exhausted")
+          return void reply
+            .code(429)
+            .send(errorBody("browse_budget_exhausted", "Rate-Limited Browsing is available again shortly."));
         return runtimeError(reply, "operation_failed");
       }
     }),

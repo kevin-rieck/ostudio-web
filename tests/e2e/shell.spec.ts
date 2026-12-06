@@ -24,8 +24,8 @@ test("controller connects, browses and searches; observer follows and cannot ope
     });
     expect(loginStatus).toBe(204);
     await page.reload();
-    await expect(page.getByRole("heading", { name: "Troubleshooting Session" })).toBeVisible();
-    await expect(page.getByText(/Read-Only Mode/)).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Connect to an OPC UA Server" })).toBeVisible();
+    await expect(page.getByText(/(?:connected|disconnected) · (?:Controller|Observer) · Read-Only Mode/)).toBeVisible();
     const takeover = page.getByRole("button", { name: "Take over control" });
     if (await takeover.isVisible()) await takeover.click();
     const observer = await browser.newContext();
@@ -34,35 +34,44 @@ test("controller connects, browses and searches; observer follows and cannot ope
       await other.goto("/");
       await other.getByLabel("Password").fill("correct horse battery staple");
       await other.getByRole("button", { name: "Sign in" }).click();
-      await expect(other.getByRole("heading", { name: "Troubleshooting Session" })).toBeVisible();
-      await expect(other.getByRole("button", { name: "Discover endpoints" })).toHaveCount(0);
+      await expect(other.getByRole("heading", { name: "Connect to an OPC UA Server" })).toBeVisible();
+      await expect(other.getByRole("button", { name: "Discover advertised endpoints" })).toHaveCount(0);
       await expect(other.getByRole("button", { name: "Browse", exact: true })).toHaveCount(0);
       await expect(other.getByRole("button", { name: "Disconnect", exact: true })).toHaveCount(0);
-      await page.getByLabel("Endpoint URL").fill(fixture.endpointUrl);
-      await page.getByRole("button", { name: "Discover endpoints" }).click();
+      await page.getByLabel("Endpoint URL", { exact: true }).fill(fixture.endpointUrl);
+      await page.getByRole("button", { name: "Discover advertised endpoints" }).click();
       await expect(page.getByRole("button", { name: "Connect anonymously" })).toBeEnabled();
       await page.getByRole("button", { name: "Connect anonymously" }).click();
       await expect(page.getByText("SecurityPolicy None: OPC UA Server identity is unverified.")).toBeVisible();
       await expect(other.getByText("SecurityPolicy None: OPC UA Server identity is unverified.")).toBeVisible();
+      await page.getByRole("link", { name: "Address Space" }).click();
+      await other.getByRole("link", { name: "Address Space" }).click();
       await page.getByRole("button", { name: "Browse", exact: true }).click();
-      await expect(page.getByRole("button", { name: "Objects", exact: true })).toBeVisible();
-      await expect(other.getByRole("button", { name: "Discover endpoints" })).toHaveCount(0);
-      await expect(other.getByText("Objects", { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Objects · Object", exact: true })).toBeVisible();
+      await expect(other.getByRole("button", { name: "Discover advertised endpoints" })).toHaveCount(0);
+      await expect(other.getByRole("button", { name: "Objects · Object", exact: true })).toBeVisible();
       await page.getByLabel("Address Space Search").fill("Objects");
       await page.getByRole("button", { name: "Search", exact: true }).click();
       await expect(page.getByText(/[1-9]\d* result\(s\); coverage/)).toBeVisible();
-      await expect(page.getByRole("list", { name: "Search matches" }).getByText("Objects")).toBeVisible();
+      await expect(page.getByRole("button", { name: /Objects · Object/ }).first()).toBeVisible();
       await page.getByRole("button", { name: "Disconnect", exact: true }).click();
-      await expect(page.getByText(/Read-Only Mode/)).toBeVisible();
-      await expect(page.getByRole("list", { name: "Search matches" })).toHaveCount(0);
+      await expect(page.getByText(/result\(s\); coverage/)).toHaveCount(0);
+      await page.getByRole("link", { name: "Connection Manager", exact: true }).click();
+      await other.getByRole("link", { name: "Connection Manager", exact: true }).click();
+      await expect(
+        page.getByText(/(?:connected|disconnected) · (?:Controller|Observer) · Read-Only Mode/),
+      ).toBeVisible();
       await expect(page.getByText(/disconnected · Controller/)).toBeVisible();
       await expect(other.getByText(/disconnected · Observer/)).toBeVisible();
-      await expect(other.getByText(/Read-Only Mode/)).toBeVisible();
-      await page.getByRole("button", { name: "Discover endpoints" }).click();
+      await expect(
+        other.getByText(/(?:connected|disconnected) · (?:Controller|Observer) · Read-Only Mode/),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Discover advertised endpoints" }).click();
       await expect(page.getByRole("button", { name: "Connect anonymously" })).toBeEnabled();
       await fixture.server.shutdown();
       await page.getByRole("button", { name: "Connect anonymously" }).click();
-      await expect(page.getByRole("region", { name: "Diagnostics" }).getByText(/connection_failed/)).toBeVisible();
+      await page.getByRole("link", { name: "Diagnostic Logs" }).click();
+      await expect(page.getByRole("cell", { name: "connection_failed", exact: true }).last()).toBeVisible();
     } finally {
       await observer.close();
     }
