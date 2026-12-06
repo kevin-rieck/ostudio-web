@@ -1302,15 +1302,50 @@ dd {
   padding: 1rem;
   color: var(--muted);
 }
+.diagnostic-empty {
+  padding: 2rem 1rem;
+}
+.diagnostic-empty p {
+  margin-top: 0.35rem;
+  color: var(--muted);
+}
 .diagnostic-export {
   padding: 0.65rem 0.8rem;
-  border: 1px solid var(--outline);
+  border: 1px solid var(--accent);
   border-radius: 4px;
+  color: var(--accent);
+  font-weight: 650;
   text-decoration: none;
-  white-space: nowrap;
 }
 .diagnostic-export:hover {
   background: var(--selected);
+}
+.diagnostic-table:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+.diagnostic-table table {
+  width: max-content;
+  min-width: 100%;
+}
+.session-panel .diagnostic-table th {
+  background: var(--field);
+  text-transform: none;
+  letter-spacing: normal;
+}
+.diagnostic-table td {
+  font: inherit;
+  font-size: 0.86rem;
+}
+.diagnostic-table .diagnostic-outcome {
+  font-weight: 700;
+}
+.diagnostic-table .diagnostic-code,
+.diagnostic-table .diagnostic-identifier {
+  font-family: ui-monospace, monospace;
+}
+.diagnostic-table .diagnostic-code {
+  color: var(--accent);
 }
 @media (max-width: 800px) {
   .session-trend-columns {

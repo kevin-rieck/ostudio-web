@@ -285,9 +285,12 @@ export function DiagnosticReportScreen({ diagnostics, loading }: DiagnosticRepor
       <section className="card session-panel diagnostic-panel" aria-label="Diagnostic records">
         <div className="session-panel-heading diagnostic-heading">
           <div>
-            <p className="eyebrow">Diagnostic Report · {diagnostics.length} events</p>
+            <p className="eyebrow">Diagnostic Report</p>
             <h1 id="diagnostic-report-heading">Session event console</h1>
-            <p>Sanitized records from this runtime.</p>
+            <p>
+              {diagnostics.length} {diagnostics.length === 1 ? "event" : "events"} · Sanitized records from this
+              runtime.
+            </p>
           </div>
           {!loading && (
             <a
@@ -305,7 +308,7 @@ export function DiagnosticReportScreen({ diagnostics, loading }: DiagnosticRepor
           </p>
         )}
         {diagnostics.length ? (
-          <div className="session-table diagnostic-table">
+          <div className="session-table diagnostic-table" role="region" aria-label="Diagnostic records" tabIndex={0}>
             <table>
               <thead>
                 <tr>
@@ -322,21 +325,26 @@ export function DiagnosticReportScreen({ diagnostics, loading }: DiagnosticRepor
               <tbody>
                 {diagnostics.map((record, index) => (
                   <tr key={`${record.operationId}-${record.correlationId}-${index}`}>
-                    <td>{record.outcome}</td>
-                    <td>{"code" in record ? record.code : "—"}</td>
+                    <td className="diagnostic-outcome">{record.outcome}</td>
+                    <td className="diagnostic-code">{"code" in record ? record.code : "—"}</td>
                     <td>{record.actor}</td>
-                    <td className="endpoint">{record.endpoint}</td>
-                    <td className="endpoint">{"nodeId" in record ? (record.nodeId ?? "—") : "—"}</td>
-                    <td>{record.controllerGeneration}</td>
-                    <td>{record.operationId}</td>
-                    <td>{record.correlationId}</td>
+                    <td className="diagnostic-identifier">{record.endpoint}</td>
+                    <td className="diagnostic-identifier">{"nodeId" in record ? (record.nodeId ?? "—") : "—"}</td>
+                    <td className="diagnostic-identifier">{record.controllerGeneration}</td>
+                    <td className="diagnostic-identifier">{record.operationId}</td>
+                    <td className="diagnostic-identifier">{record.correlationId}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         ) : (
-          !loading && <p className="diagnostic-message">No diagnostic records yet.</p>
+          !loading && (
+            <div className="diagnostic-empty">
+              <strong>No diagnostic records yet.</strong>
+              <p>Operations and failures recorded during this runtime will appear here.</p>
+            </div>
+          )
         )}
       </section>
     </main>

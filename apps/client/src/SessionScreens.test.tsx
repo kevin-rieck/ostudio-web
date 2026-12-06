@@ -142,8 +142,11 @@ describe("DiagnosticReportScreen", () => {
     ];
     const html = renderToStaticMarkup(<DiagnosticReportScreen diagnostics={diagnostics} loading={true} />);
     expect(html).toContain("Loading Diagnostic Report");
-    expect(html).toContain("connection_lost");
-    expect(html).toContain("rejected");
+    expect(html).toContain("2 events");
+    expect(html).toContain('role="region" aria-label="Diagnostic records" tabindex="0"');
+    expect(html).toContain('class="diagnostic-code">connection_lost');
+    expect(html).toContain('class="diagnostic-outcome">rejected');
+    expect(html).not.toContain("Export Diagnostic Report");
     expect(html).toContain("corr-2");
     expect(html).toContain(nodeId);
     expect(html).not.toContain("Timestamp");
@@ -161,6 +164,9 @@ describe("DiagnosticReportScreen", () => {
       },
     ] as unknown as DiagnosticReport;
     const html = renderToStaticMarkup(<DiagnosticReportScreen diagnostics={diagnostics} loading={false} />);
+    expect(html).toContain("1 event · Sanitized records");
+    expect(html).toContain("Export Diagnostic Report");
+    expect(html).toContain('download="diagnostic-report.json"');
     const encoded = html.match(/href="data:application\/json;charset=utf-8,([^"]+)"/)?.[1];
     expect(encoded).toBeDefined();
     const report = JSON.parse(decodeURIComponent(encoded!)) as Record<string, unknown>[];
@@ -178,8 +184,9 @@ describe("DiagnosticReportScreen", () => {
     expect(renderToStaticMarkup(<DiagnosticReportScreen diagnostics={[]} loading={true} />)).not.toContain(
       "No diagnostic records yet",
     );
-    expect(renderToStaticMarkup(<DiagnosticReportScreen diagnostics={[]} loading={false} />)).toContain(
-      "No diagnostic records yet",
-    );
+    const empty = renderToStaticMarkup(<DiagnosticReportScreen diagnostics={[]} loading={false} />);
+    expect(empty).toContain("No diagnostic records yet");
+    expect(empty).toContain("Operations and failures recorded during this runtime will appear here.");
+    expect(empty).toContain("Export Diagnostic Report");
   });
 });
