@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Snapshot } from "@ostudio/contracts";
-import { ConnectionManager, ServerExplorer } from "./WorkspaceScreens.js";
+import { ConnectionManager, EndpointDiscovery, ServerExplorer } from "./WorkspaceScreens.js";
 
 const snapshot: Snapshot = {
   sequence: 1,
@@ -16,13 +16,19 @@ const snapshot: Snapshot = {
   trends: {},
 };
 
-function render(state: Snapshot["connection"]["state"], working = false) {
+function render(state: Snapshot["connection"]["state"], working = false, empty = false, observer = false) {
   return renderToStaticMarkup(
     <ConnectionManager
-      snapshot={{ ...snapshot, connection: { state } }}
-      connections={[
-        { id: "one", name: "One", endpoint: "opc.tcp://plc:4840", securityMode: "None", securityPolicy: "None" },
-      ]}
+      snapshot={{
+        ...snapshot,
+        connection: { state },
+        controller: { role: observer ? "observer" : "controller", controllerGeneration: 1 },
+      }}
+      connections={
+        empty
+          ? []
+          : [{ id: "one", name: "One", endpoint: "opc.tcp://plc:4840", securityMode: "None", securityPolicy: "None" }]
+      }
       storageMode="durable"
       working={working}
       onSelect={() => undefined}
@@ -45,6 +51,28 @@ describe("ConnectionManager recovery", () => {
     expect(render("lost")).toContain('class="secondary">Disconnect active connection</button>');
     expect(render("lost", true)).toContain('class="secondary" disabled="">Disconnect active connection</button>');
     expect(render("connecting")).toContain('class="secondary" disabled="">Disconnect active connection</button>');
+  });
+
+  it("guides empty controllers and observers to actions they can take", () => {
+    expect(render("disconnected", false, true)).toContain("Create a Connection above, or discover a server below");
+    const observer = render("disconnected", false, true, true);
+    expect(observer).toContain("Take control to create a Connection or discover a server.");
+    expect(observer).not.toContain("+ Create Connection");
+  });
+
+  it("keeps anonymous connection unavailable until an eligible endpoint is discovered", () => {
+    const discovery = renderToStaticMarkup(
+      <EndpointDiscovery
+        endpointUrl="opc.tcp://plc:4840"
+        working={false}
+        canConnect={false}
+        onChange={() => undefined}
+        onDiscover={() => undefined}
+        onConnect={() => undefined}
+      />,
+    );
+    expect(discovery).toContain('class="secondary" disabled="">Connect anonymously</button>');
+    expect(discovery).toContain("advertised security options");
   });
 });
 

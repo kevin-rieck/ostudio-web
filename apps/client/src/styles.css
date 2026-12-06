@@ -375,16 +375,6 @@ dd {
   color: var(--muted);
   font-size: 0.86rem;
 }
-.dialog-icon {
-  display: grid;
-  place-items: center;
-  flex: 0 0 36px;
-  height: 36px;
-  border-radius: 5px;
-  background: var(--selected);
-  color: var(--accent);
-  font-size: 1.4rem;
-}
 .dialog-close {
   margin-left: auto;
   padding: 0.1rem 0.5rem;
@@ -407,11 +397,9 @@ dd {
 }
 .dialog-body legend {
   padding: 1rem 0 0;
-  color: var(--muted);
-  font-size: 0.72rem;
-  font-weight: 750;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  color: var(--text);
+  font-size: 0.9rem;
+  font-weight: 700;
 }
 .form-row {
   display: grid;
@@ -1293,8 +1281,13 @@ dd {
 .manager-list h2 {
   font-size: 20px;
 }
-.manager-list > p {
+.manager-list > p,
+.manager-empty {
   padding: 24px;
+}
+.manager-empty {
+  display: grid;
+  gap: 0.4rem;
 }
 .manager-list ul {
   gap: 0;
@@ -1313,6 +1306,9 @@ dd {
 .manager-list .connection-choice[aria-pressed="true"] {
   background: var(--selected);
 }
+.manager-list .connection-choice[aria-pressed="true"] {
+  box-shadow: inset 3px 0 var(--accent);
+}
 .connection-choice-heading {
   display: flex;
   align-items: center;
@@ -1326,9 +1322,8 @@ dd {
 .manager-count {
   padding: 4px 8px;
   border-radius: 2px;
-  background: #2d3449;
-  color: #8ed5ff;
-  font-family: monospace;
+  background: var(--field);
+  color: var(--muted);
   font-size: 12px;
 }
 .connection-endpoint {
@@ -1336,6 +1331,24 @@ dd {
 }
 .connection-tools {
   padding: 24px;
+}
+.manager-status {
+  width: fit-content;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--outline);
+  border-radius: 4px;
+  color: var(--muted);
+  background: var(--field);
+  font-size: 0.85rem;
+}
+.manager-screen .screen-detail h3 {
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--outline);
+  font-size: 1.1rem;
+}
+.manager-screen .screen-detail dd.endpoint,
+.advertised-endpoints .endpoint {
+  font-family: monospace;
 }
 .advertised-endpoints {
   min-width: 0;
@@ -1359,6 +1372,11 @@ dd {
 .advertised-endpoints .endpoint-options {
   max-height: 384px;
   overflow: auto;
+}
+@media (max-width: 500px) {
+  .connection-dialog .form-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* Explorer pane headers and inspection details follow the desktop layout. */

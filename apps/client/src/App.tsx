@@ -773,12 +773,13 @@ export function App() {
             }}
           >
             <div className="dialog-header">
-              <div className="dialog-icon" aria-hidden="true">
-                ◇
-              </div>
               <div>
                 <h2 id="dialog-title">{savedDraft.id ? "Edit Saved Connection" : "Create Connection"}</h2>
-                <p>Create a Saved Connection without connecting to the server.</p>
+                <p>
+                  {savedDraft.id
+                    ? "Update the non-secret details used to reconnect."
+                    : "Save non-secret server details without connecting."}
+                </p>
               </div>
               <button
                 type="button"

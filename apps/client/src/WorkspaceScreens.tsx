@@ -55,7 +55,10 @@ export function EndpointDiscovery(props: EndpointDiscoveryProps) {
   return (
     <section className="card connection-tools" aria-labelledby="connection-heading">
       <h2 id="connection-heading">Endpoint Discovery</h2>
-      <p className="muted">Discover advertised endpoints before starting a Read-Only Troubleshooting Session.</p>
+      <p className="muted">
+        Enter a server URL to discover its advertised security options. When disconnected, you can also connect
+        anonymously if the server advertises a matching None endpoint.
+      </p>
       <form
         className="actions discovery-form"
         onSubmit={(event) => {
@@ -77,7 +80,12 @@ export function EndpointDiscovery(props: EndpointDiscoveryProps) {
         <button type="submit" disabled={props.working || !props.endpointUrl.trim()}>
           Discover advertised endpoints
         </button>
-        <button type="button" onClick={props.onConnect} disabled={props.working || !props.canConnect}>
+        <button
+          type="button"
+          className="secondary"
+          onClick={props.onConnect}
+          disabled={props.working || !props.canConnect}
+        >
           Connect anonymously
         </button>
       </form>
@@ -119,9 +127,7 @@ export function ConnectionManager(props: ManagerProps) {
         <div>
           <p className="eyebrow">Connection Manager</p>
           <h1 id="manager-heading">Connect to an OPC UA Server</h1>
-          <p>
-            Create a Saved Connection from non-secret details, then reconnect from it after restarting OPC UA Studio.
-          </p>
+          <p>Discover a server or create a Saved Connection, then reconnect when you need it.</p>
         </div>
         {controller && (
           <button type="button" disabled={working} onClick={props.onCreate}>
@@ -139,7 +145,7 @@ export function ConnectionManager(props: ManagerProps) {
           {props.message}
         </p>
       )}
-      <p role="status">
+      <p className="manager-status" role="status">
         {snapshot
           ? `${snapshot.connection.state} · ${controller ? "Controller" : "Observer"} · Read-Only Mode${snapshot.safety.readOnly ? "" : " Off"}`
           : "Loading session…"}
@@ -164,7 +170,14 @@ export function ConnectionManager(props: ManagerProps) {
           {!snapshot ? (
             <p>Loading Saved Connections…</p>
           ) : connections.length === 0 ? (
-            <p>No Saved Connections yet.</p>
+            <div className="manager-empty">
+              <p>No Saved Connections yet.</p>
+              <p className="muted">
+                {controller
+                  ? "Create a Connection above, or discover a server below and configure an advertised endpoint."
+                  : "Take control to create a Connection or discover a server."}
+              </p>
+            </div>
           ) : (
             <ul aria-label="Saved Connections">
               {connections.map((connection) => (
@@ -197,7 +210,11 @@ export function ConnectionManager(props: ManagerProps) {
             {(!controller || (!props.advertised && !props.discovery)) && (
               <section className="card advertised-endpoints" aria-labelledby="advertised-empty-heading">
                 <h2 id="advertised-empty-heading">Advertised endpoints</h2>
-                <p className="muted">Discover endpoints to see them here.</p>
+                <p className="muted">
+                  {controller
+                    ? "Discover a server above to review its advertised endpoints."
+                    : "Take control to discover and review advertised endpoints."}
+                </p>
               </section>
             )}
             {controller && props.advertised && (
@@ -316,7 +333,7 @@ export function ConnectionManager(props: ManagerProps) {
                 )}
               </>
             ) : (
-              <p>Select a Saved Connection to view its details.</p>
+              <p className="muted">Create or select a Saved Connection to review its security details and reconnect.</p>
             )}
           </section>
         </div>
