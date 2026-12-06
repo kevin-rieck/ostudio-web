@@ -571,17 +571,7 @@ export function App() {
                     <path d="M3 11h18M6 7h2M6 15h2" />
                   </svg>
                 </span>
-                <div>
-                  <strong>OPC UA Studio</strong>
-                  <p>
-                    <span
-                      className={snapshot?.connection.state === "connected" ? "status-dot connected" : "status-dot"}
-                    />
-                    {snapshot?.connection.state === "connected"
-                      ? snapshot.connection.endpoint
-                      : (snapshot?.connection.state ?? "Loading session…")}
-                  </p>
-                </div>
+                <strong>OPC UA Studio</strong>
               </div>
               <nav className="sidebar-nav" aria-label="Workspace">
                 <a href="#connections" aria-current={managerScreen ? "location" : undefined}>
@@ -599,18 +589,28 @@ export function App() {
                 <a href="#session-trend" aria-current={trendScreen ? "location" : undefined}>
                   <NavIcon name="trend" /> Session Trend
                 </a>
-                <a
-                  className="diagnostic-link"
-                  href="#diagnostic-report"
-                  aria-current={diagnosticScreen ? "location" : undefined}
-                >
+                <a href="#diagnostic-report" aria-current={diagnosticScreen ? "location" : undefined}>
                   <NavIcon name="diagnostics" /> Diagnostic Logs
                 </a>
               </nav>
             </aside>
             <div className="workspace-content">
               <header className="topbar">
-                <strong>OPC UA Studio</strong>
+                <div className="topbar-session">
+                  <div className="topbar-session-status" role="status" aria-label="Session status">
+                    <span className="topbar-state" data-state={snapshot?.connection.state}>
+                      {snapshot?.connection.state ?? "Loading session…"}
+                    </span>{" "}
+                    {snapshot && (
+                      <span className={snapshot.safety.readOnly ? "read-only-badge" : "changes-badge"}>
+                        {snapshot.safety.readOnly ? "Read-Only Mode" : "Read-Only Mode Off"}
+                      </span>
+                    )}
+                  </div>
+                  {snapshot?.connection.state === "connected" && (
+                    <span className="topbar-endpoint">{snapshot.connection.endpoint}</span>
+                  )}
+                </div>
                 <form
                   className="header-search"
                   onSubmit={(event) => {
@@ -631,24 +631,20 @@ export function App() {
                     }}
                   />
                 </form>
-                <span
-                  className={`topbar-session${snapshot?.connection.state === "connected" ? (snapshot.safety.readOnly ? " read-only-badge" : " changes-badge") : ""}`}
-                >
-                  {snapshot?.connection.state ?? "Loading session…"}
-                  {snapshot && ` · ${snapshot.safety.readOnly ? "Read-Only Mode" : "Read-Only Mode Off"}`}
-                </span>
-                {snapshot?.connection.state === "connected" && controllerRole === "controller" ? (
-                  <button type="button" className="secondary" disabled={working} onClick={() => void disconnect()}>
-                    Disconnect
+                <div className="topbar-actions">
+                  {snapshot?.connection.state === "connected" && controllerRole === "controller" ? (
+                    <button type="button" className="secondary" disabled={working} onClick={() => void disconnect()}>
+                      Disconnect
+                    </button>
+                  ) : snapshot?.connection.state !== "connected" ? (
+                    <a className="header-connect" href="#connections">
+                      Connect
+                    </a>
+                  ) : null}
+                  <button type="button" className="topbar-action" onClick={() => void logout()} disabled={working}>
+                    Sign out
                   </button>
-                ) : snapshot?.connection.state !== "connected" ? (
-                  <a className="header-connect" href="#connections">
-                    Connect
-                  </a>
-                ) : null}
-                <button type="button" className="topbar-action" onClick={() => void logout()} disabled={working}>
-                  Sign out
-                </button>
+                </div>
               </header>
               {insecureDevelopment && (
                 <p className="warning workspace-notice" role="status">
@@ -932,8 +928,8 @@ export function App() {
         </>
       ) : (
         <main className="shell">
-          <p className="eyebrow">OPC UA Studio</p>
-          <h1>Web workspace ready</h1>
+          <h1>OPC UA Studio</h1>
+          <p>Inspect OPC UA Servers and monitor Live Values.</p>
           {insecureDevelopment && (
             <p className="warning" role="status">
               Insecure development mode is enabled. Do not expose this server publicly.

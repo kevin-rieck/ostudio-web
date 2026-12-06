@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 test("serves the React shell from the Node.js process", async ({ page }) => {
   await page.goto("/");
 
-  await expect(page.getByRole("heading", { name: "Web workspace ready" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "OPC UA Studio" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 });
 
@@ -28,6 +28,15 @@ test("controller connects, browses and searches; observer follows and cannot ope
     await expect(page.getByText(/(?:connected|disconnected) · (?:Controller|Observer) · Read-Only Mode/)).toBeVisible();
     const takeover = page.getByRole("button", { name: "Take over control" });
     if (await takeover.isVisible()) await takeover.click();
+    await page.setViewportSize({ width: 320, height: 720 });
+    const sessionStatus = page.getByRole("status", { name: "Session status" });
+    await expect(sessionStatus.getByText("disconnected", { exact: true })).toBeVisible();
+    await expect(sessionStatus.getByText("Read-Only Mode", { exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Connect", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+    await page.getByRole("link", { name: "Search", exact: true }).click();
+    await expect(page).toHaveURL(/#search$/);
+    await page.getByRole("link", { name: "Connection Manager", exact: true }).click();
     const observer = await browser.newContext();
     try {
       const other = await observer.newPage();
@@ -42,6 +51,20 @@ test("controller connects, browses and searches; observer follows and cannot ope
       await page.getByRole("button", { name: "Discover advertised endpoints" }).click();
       await expect(page.getByRole("button", { name: "Connect anonymously" })).toBeEnabled();
       await page.getByRole("button", { name: "Connect anonymously" }).click();
+      await expect(sessionStatus.getByText("connected", { exact: true })).toBeVisible();
+      await expect(sessionStatus.getByText("Read-Only Mode", { exact: true })).toBeVisible();
+      for (const locator of [
+        sessionStatus,
+        page.getByRole("button", { name: "Disconnect", exact: true }),
+        page.getByRole("button", { name: "Sign out" }),
+      ]) {
+        await expect(locator).toBeVisible();
+        const box = await locator.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.x).toBeGreaterThanOrEqual(0);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(320);
+      }
+      await page.setViewportSize({ width: 1280, height: 720 });
       await expect(page.getByText("SecurityPolicy None: OPC UA Server identity is unverified.")).toBeVisible();
       await expect(other.getByText("SecurityPolicy None: OPC UA Server identity is unverified.")).toBeVisible();
       await page.getByRole("link", { name: "Address Space" }).click();

@@ -206,8 +206,8 @@ test("controller inspects and watches a Variable Node while observers follow, st
     await expect(page.getByRole("button", { name: /Temperature: 41(?: ·|$)/ })).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText(/connected · Controller/)).toBeVisible();
     await expect(other.getByText(/connected · Observer/)).toBeVisible();
-    await expect(page.getByText("connected · Read-Only Mode", { exact: true })).toBeVisible();
-    await expect(other.getByText("connected · Read-Only Mode", { exact: true })).toBeVisible();
+    await expect(page.getByRole("status", { name: "Session status" })).toContainText(/^connected\s*Read-Only Mode$/);
+    await expect(other.getByRole("status", { name: "Session status" })).toContainText(/^connected\s*Read-Only Mode$/);
 
     let releaseSnapshot!: () => void;
     let snapshotCaptured!: () => void;
@@ -244,7 +244,7 @@ test("controller inspects and watches a Variable Node while observers follow, st
     await expect(page.getByRole("button", { name: /Temperature: 42/ })).toBeVisible();
     await expect(page.getByText("Out of range", { exact: true })).toBeVisible();
     await expect(page.getByText(/connected · Controller/)).toBeVisible();
-    await expect(page.getByText("connected · Read-Only Mode", { exact: true })).toBeVisible();
+    await expect(page.getByRole("status", { name: "Session status" })).toContainText(/^connected\s*Read-Only Mode$/);
 
     await page.getByRole("button", { name: "Remove", exact: true }).click();
     await expect(page.getByText("No Variable Nodes are in the Watchlist.")).toBeVisible();
