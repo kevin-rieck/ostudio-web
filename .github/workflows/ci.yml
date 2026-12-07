@@ -41,4 +41,12 @@ jobs:
       - run: npm install --global npm@11.13.0 --ignore-scripts
       - run: npm ci
       - run: npm exec --no -- playwright install --with-deps ${{ matrix.browser }}
-      - run: npm run test:e2e -- --project=${{ matrix.browser }}
+      - run: npm run test:e2e -- --project=${{ matrix.browser }} --trace=retain-on-failure
+      - name: Upload temporary browser diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-diagnostics-${{ matrix.browser }}
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 1
