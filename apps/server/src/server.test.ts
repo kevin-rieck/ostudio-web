@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { BrowseResult } from "@ostudio/contracts";
 import { createServer, type TimerScheduler, type WebServer } from "./server.js";
 
 let server: WebServer | undefined;
@@ -125,9 +126,9 @@ describe("server routes", () => {
     ).toBe(200);
   });
 
-  it("returns a sanitized browse rate-limit code without exposing other runtime errors", async () => {
+  it("distinguishes transient browse rate limiting from session-cap results and other runtime errors", async () => {
     let failure: unknown = { code: "browse_budget_exhausted", message: "secret runtime details" };
-    const browse = vi.fn(async () => {
+    const browse = vi.fn(async (): Promise<BrowseResult> => {
       throw failure;
     });
     server = await createServer({ env: developmentEnvironment, runtime: { browse } });
@@ -151,6 +152,7 @@ describe("server routes", () => {
     expect(limited.json()).toMatchObject({
       code: "browse_budget_exhausted",
       message: "Rate-Limited Browsing is available again shortly.",
+      correlationId: expect.stringMatching(/^cor-[A-Za-z0-9_-]{20,64}$/),
     });
     expect(limited.body).not.toContain("secret runtime details");
     failure = new Error("secret runtime details");
@@ -158,7 +160,18 @@ describe("server routes", () => {
     expect(other.statusCode).toBe(502);
     expect(other.json()).toMatchObject({ code: "operation_failed" });
     expect(other.body).not.toContain("secret runtime details");
-    expect(browse).toHaveBeenCalledTimes(2);
+    const atSessionCap = {
+      nodeId: "i=85",
+      references: [],
+      status: { name: "Good", value: 0 },
+      requests: 0,
+      truncated: true,
+    };
+    browse.mockResolvedValueOnce(atSessionCap);
+    const capped = await request();
+    expect(capped.statusCode).toBe(200);
+    expect(capped.json()).toEqual(atSessionCap);
+    expect(browse).toHaveBeenCalledTimes(3);
   });
 
   it("manages Saved Connections through authenticated controller routes", async () => {
@@ -422,6 +435,7 @@ describe("server routes", () => {
       safety: { readOnly: true, safetyGeneration: 2 },
       connection: {
         state: "connected",
+        connectionGeneration: 7,
         endpoint: "opc.tcp://plc:4840",
         securityMode: "None",
         securityPolicy: "None",
@@ -500,6 +514,12 @@ describe("server routes", () => {
       payload: { endpointUrl: "opc.tcp://plc:4840" },
     });
     expect(discovered.statusCode).toBe(200);
+    const snapshot = await server.inject({ method: "GET", url: "/api/v1/snapshot", headers: { cookie: observer } });
+    expect(snapshot.statusCode).toBe(200);
+    expect(snapshot.json()).toMatchObject({
+      controller: { role: "observer", controllerGeneration: 1 },
+      connection: { state: "connected", connectionGeneration: 7 },
+    });
     server.recordConnectionDiagnostic({
       code: "connection_failed",
       endpoint: "opc.tcp://admin:secret@plc:4840/private",

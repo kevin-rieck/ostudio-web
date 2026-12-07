@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import type { AddressSpaceReference, BrowseResult, DiagnosticReport, Snapshot } from "@ostudio/contracts";
 import {
   addOpcUaTestVariable,
   createOpcUaTestServer,
@@ -173,9 +174,9 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     await expect(
       page.getByRole("region", { name: "Variable Node Inspection" }).getByText("ns=1;s=WorkspaceTemperature"),
     ).toBeVisible();
-    await page.waitForTimeout(1100);
     await page.getByRole("button", { name: "Back", exact: true }).click();
     await expect(page.getByText("Browsing i=84 · Good", { exact: true })).toBeVisible();
+    expect(browseRequests).toBe(browseRequestsBeforeSearch);
     await expect(page.getByRole("button", { name: "Objects · Object" })).toBeVisible();
     await page.setViewportSize({ width: 1600, height: 1000 });
     const treePanel = page.getByRole("region", { name: "Address Space tree" });
@@ -289,4 +290,293 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
       if (timeout !== undefined) clearTimeout(timeout);
     }
   }
+});
+
+const endpoint = "opc.tcp://fixture:4840";
+const rootId = "i=84";
+
+function connectedSnapshot(): Snapshot {
+  return {
+    sequence: 1,
+    buildVersion: "test",
+    generatedAt: "2026-01-01T00:00:00Z",
+    controller: { role: "controller", controllerGeneration: 1 },
+    safety: { readOnly: true, safetyGeneration: 1 },
+    connection: { state: "connected", endpoint, connectionGeneration: 1 },
+    nodes: [],
+    watchlist: [],
+    inspections: {},
+    trends: {},
+  };
+}
+
+function reference(
+  name: string,
+  nodeClass: AddressSpaceReference["nodeClass"] = "Object",
+  nodeId = `ns=1;s=${name}`,
+): AddressSpaceReference {
+  return {
+    nodeId,
+    browseName: { name, namespaceIndex: 1 },
+    displayName: { text: name },
+    nodeClass,
+    isForward: true,
+  };
+}
+
+function branch(nodeId: string, references: AddressSpaceReference[]): BrowseResult {
+  return { nodeId, references, status: { name: "Good", value: 0 }, requests: 1, truncated: false };
+}
+
+async function mockWorkspace(page: Page, readSnapshot: () => Snapshot) {
+  await page.addInitScript(() => {
+    class FixtureEventSource {
+      onopen?: () => void;
+      onmessage?: (event: { data: string }) => void;
+      static current?: FixtureEventSource;
+      constructor() {
+        FixtureEventSource.current = this;
+        setTimeout(() => this.onopen?.(), 0);
+      }
+      close() {
+        if (FixtureEventSource.current === this) FixtureEventSource.current = undefined;
+      }
+    }
+    window.EventSource = FixtureEventSource as unknown as typeof EventSource;
+    Object.assign(window, {
+      emitWorkspaceEvent: () =>
+        FixtureEventSource.current?.onmessage?.({ data: JSON.stringify({ type: "changed", payload: {} }) }),
+      workspaceStreamOpen: () => Boolean(FixtureEventSource.current),
+    });
+  });
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ json: { authenticated: true, insecureDevelopment: false } }),
+  );
+  await page.route("**/api/v1/controller/attach", (route) => route.fulfill({ json: readSnapshot().controller }));
+  await page.route("**/api/v1/controller/renew?*", (route) => route.fulfill({ status: 204 }));
+  await page.route("**/api/v1/snapshot", (route) => route.fulfill({ json: readSnapshot() }));
+  await page.route("**/api/v1/diagnostics", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/v1/saved-connections", (route) =>
+    route.fulfill({ json: { mode: "ephemeral", savedConnections: [] } }),
+  );
+}
+
+function emitWorkspaceEvent(page: Page) {
+  return page.evaluate(() => (window as unknown as { emitWorkspaceEvent(): void }).emitWorkspaceEvent());
+}
+
+async function mockBrowse(page: Page, readBranch: (nodeId: string) => BrowseResult) {
+  const requests: string[] = [];
+  await page.route("**/api/v1/address-space/browse?*", (route) => {
+    const { nodeId } = route.request().postDataJSON() as { nodeId: string };
+    requests.push(nodeId);
+    return route.fulfill({ json: readBranch(nodeId) });
+  });
+  return requests;
+}
+
+test("Search-first browsing returns to Root, reuses cached branches, and retains them at the session cap", async ({
+  page,
+}) => {
+  const pump = reference("Pump");
+  const level = reference("Level", "Variable");
+  const folder = reference("Sensors");
+  let snapshot = connectedSnapshot();
+  snapshot.search = {
+    results: [pump, level].map((node) => ({
+      nodeId: node.nodeId,
+      displayName: node.displayName.text,
+      nodeClass: node.nodeClass as "Object" | "Variable",
+      match: "display-exact",
+      score: 0,
+    })),
+    coverage: "incomplete",
+    requests: 1,
+    budget: 10,
+  };
+  await mockWorkspace(page, () => snapshot);
+  const browseRequests = await mockBrowse(page, (nodeId) => {
+    if (nodeId === rootId) {
+      const browsed = branch(rootId, [pump]);
+      snapshot = { ...snapshot, browsed };
+      return browsed;
+    }
+    if (nodeId === pump.nodeId) return branch(pump.nodeId, [level, folder]);
+    return { ...branch(nodeId, []), requests: 0, truncated: true };
+  });
+  await page.route("**/api/v1/variables/inspect?*", (route) => {
+    snapshot = {
+      ...snapshot,
+      inspections: {
+        [level.nodeId]: {
+          nodeId: level.nodeId,
+          stale: false,
+          outOfRange: false,
+          liveValue: { displayValue: "42", status: "Good", stale: false },
+        },
+      },
+    };
+    return route.fulfill({ json: snapshot });
+  });
+  const tree = page.getByRole("region", { name: "Address Space tree" });
+  const pumpChoice = page.getByRole("button", { name: "Pump · Object" });
+  const rootStatus = tree.getByText("Browsing i=84 · Good", { exact: true });
+  const pumpStatus = tree.getByText(`Browsing ${pump.nodeId} · Good`, { exact: true });
+
+  await page.goto("/#search");
+  await pumpChoice.click();
+  await expect(pumpStatus).toBeVisible();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(rootStatus).toBeVisible();
+  expect(browseRequests).toEqual([pump.nodeId, rootId]);
+
+  await page.getByRole("link", { name: "Search", exact: true }).click();
+  await pumpChoice.click();
+  await expect(pumpStatus).toBeVisible();
+  await page.getByRole("button", { name: "Return to Root", exact: true }).click();
+  await expect(rootStatus).toBeVisible();
+  await pumpChoice.click();
+  await expect(pumpStatus).toBeVisible();
+  expect(browseRequests).toEqual([pump.nodeId, rootId]);
+
+  await page.getByRole("button", { name: "Sensors · Object" }).click();
+  await expect(tree.getByText(/Troubleshooting Session browse limit has been reached/)).toBeVisible();
+  await expect(tree.getByRole("button", { name: /Retry browse/ })).toHaveCount(0);
+  await expect(pumpStatus).toBeVisible();
+  await expect(tree.getByText("No references returned.")).toHaveCount(0);
+  await page.getByRole("link", { name: "Search", exact: true }).click();
+  await page.getByRole("button", { name: "Level · Variable" }).click();
+  const inspection = page.getByRole("region", { name: "Variable Node Inspection" });
+  await expect(inspection.getByText("42", { exact: true })).toBeVisible();
+  expect(browseRequests).toEqual([pump.nodeId, rootId, folder.nodeId]);
+
+  snapshot = { ...snapshot, sequence: 2, connection: { ...snapshot.connection, identityStatus: "unverified" } };
+  await emitWorkspaceEvent(page);
+  await expect(page.getByText(/OPC UA Server identity is unverified/)).toBeVisible();
+  await expect(pumpStatus).toBeVisible();
+  await expect(inspection.getByText("42", { exact: true })).toBeVisible();
+
+  snapshot = {
+    ...connectedSnapshot(),
+    sequence: 3,
+    connection: { state: "connected", endpoint, connectionGeneration: 2 },
+  };
+  await emitWorkspaceEvent(page);
+  await expect(tree.getByRole("button", { name: "Expand Root (i=84)" })).toBeVisible();
+  await expect(pumpChoice).toHaveCount(0);
+  await expect(page.getByText("No node selected", { exact: true })).toBeVisible();
+});
+
+test("Address Space caps total visible rows without suppressing ordinary shared references", async ({ page }) => {
+  const groups = [reference("Branch A"), reference("Branch B"), reference("Branch C")];
+  const shared = reference("Shared pressure", "Variable");
+  const snapshot: Snapshot = {
+    ...connectedSnapshot(),
+    connection: { state: "connected", endpoint },
+    browsed: branch(rootId, groups),
+  };
+  await mockWorkspace(page, () => snapshot);
+  await mockBrowse(page, (nodeId) => {
+    const name = groups.find((group) => group.nodeId === nodeId)!.displayName.text;
+    return branch(nodeId, [
+      shared,
+      ...(name === "Branch A" ? [reference("Back to root", "Object", rootId)] : []),
+      ...Array.from({ length: 169 }, (_, index) => reference(`${name} ${index}`, "Variable")),
+    ]);
+  });
+  await page.goto("/#address-space");
+  for (const name of ["Branch A", "Branch B", "Branch C"]) {
+    await page.getByRole("button", { name: `Expand ${name}`, exact: true }).click();
+  }
+  const tree = page.getByRole("region", { name: "Address Space tree" });
+  await expect(tree.getByRole("button", { name: "Shared pressure · Variable" })).toHaveCount(3);
+  await expect(tree.getByRole("button", { name: "Branch A · Object" })).toHaveCount(1);
+  await expect(tree.locator(".tree-row")).toHaveCount(500);
+  const notice = tree.getByText(/Address Space tree truncated/);
+  await expect(notice).toBeVisible();
+  await tree.getByRole("button", { name: "Collapse Branch A", exact: true }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(tree.getByRole("button", { name: "Branch C 168 · Variable", exact: true })).toBeVisible();
+});
+
+test("protected refresh distinguishes expiry from temporary errors and sign-out errors appear globally", async ({
+  page,
+}) => {
+  await mockWorkspace(page, connectedSnapshot);
+  let refreshStatus = 200;
+  let report: DiagnosticReport = [
+    {
+      actor: "Prior session",
+      endpoint,
+      controllerGeneration: 1,
+      operationId: "one",
+      correlationId: "one",
+      outcome: "succeeded",
+    },
+  ];
+  await page.route("**/api/v1/diagnostics", (route) => route.fulfill({ status: refreshStatus, json: report }));
+  await page.route("**/api/v1/auth/login", (route) => route.fulfill({ status: 204 }));
+  await page.route("**/api/v1/auth/logout", (route) =>
+    route.fulfill({
+      status: 503,
+      json: { code: "internal_error", message: "Sign-out is unavailable.", correlationId: "test" },
+    }),
+  );
+  await page.route("**/api/v1/saved-connections", (route) =>
+    route.fulfill({
+      json: {
+        mode: "ephemeral",
+        savedConnections: [
+          {
+            id: "test",
+            name: "Test Connection",
+            endpoint,
+            username: "test",
+            securityMode: "None",
+            securityPolicy: "None",
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto("/#diagnostic-report");
+  await expect(page.getByRole("cell", { name: "Prior session" })).toBeVisible();
+  for (const tab of ["Session Trend", "Diagnostic Logs"]) {
+    await page.getByRole("link", { name: tab, exact: true }).click();
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page.getByRole("alert")).toHaveText("Sign-out is unavailable.");
+  }
+
+  refreshStatus = 500;
+  await emitWorkspaceEvent(page);
+  const staleNotice = page.getByText(/Live Values are stale while OPC UA Studio resynchronizes/);
+  await expect(staleNotice).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Prior session" })).toBeVisible();
+  refreshStatus = 200;
+  await expect(staleNotice).toBeHidden();
+
+  await page.getByRole("link", { name: "Connection Manager" }).click();
+  const secret = page.getByLabel("Password (never saved)");
+  await secret.fill("fixture only");
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit Saved Connection" });
+  await expect(dialog).toBeVisible();
+  refreshStatus = 401;
+  await emitWorkspaceEvent(page);
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  expect(
+    await page.evaluate(() => (window as unknown as { workspaceStreamOpen(): boolean }).workspaceStreamOpen()),
+  ).toBe(false);
+  await expect(page.getByRole("alert")).toHaveText("Your session has ended. Sign in again.");
+
+  refreshStatus = 200;
+  report = [];
+  await page.getByLabel("Admin password").fill("fixture only");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(secret).toHaveValue("");
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("link", { name: "Diagnostic Logs", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "Prior session" })).toHaveCount(0);
+  await expect(page.getByText("No diagnostic records yet.")).toBeVisible();
 });

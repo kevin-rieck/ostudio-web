@@ -83,7 +83,9 @@ export function App() {
   const [insecureDevelopment, setInsecureDevelopment] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [resynchronizing, setResynchronizing] = useState(false);
-  const [selectedNodeId, setSelectedNodeId] = useState<string>();
+  const connectionKey = JSON.stringify([snapshot?.connection.endpoint, snapshot?.connection.connectionGeneration]);
+  const [selection, setSelection] = useState<{ nodeId: string; connectionKey: string }>();
+  const selectedNodeId = selection?.connectionKey === connectionKey ? selection.nodeId : undefined;
   const controllerRole = snapshot?.controller.role ?? "observer";
   const [discovery, setDiscovery] = useState<{ requestedUrl: string; result: EndpointDiscoveryResult }>();
   const [managerDiscovery, setManagerDiscovery] = useState<{
@@ -112,10 +114,18 @@ export function App() {
   const [diagnostics, setDiagnostics] = useState<DiagnosticReport>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [working, setWorking] = useState(false);
+  const [signOutMessage, setSignOutMessage] = useState<string>();
+  const authenticationRevision = useRef(0);
   const eventStreamHealthy = useRef(false);
-  const controllerControls = useRef<{ setGeneration(generation: number): void; startRenewal(): void } | undefined>(
-    undefined,
-  );
+  const sessionControls = useRef<
+    | {
+        setGeneration(generation: number): void;
+        startRenewal(): void;
+        refreshSnapshot(): Promise<Snapshot | undefined>;
+        stop(): void;
+      }
+    | undefined
+  >(undefined);
 
   useEffect(() => {
     const updateLocation = (): void => setWorkspaceLocation(window.location.hash || "#connections");
@@ -135,12 +145,7 @@ export function App() {
 
   useEffect(() => {
     eventStreamHealthy.current = false;
-    if (!authenticated) {
-      setSnapshot(undefined);
-      setResynchronizing(false);
-      setSelectedNodeId(undefined);
-      return;
-    }
+    if (!authenticated) return;
     let stopped = false;
     let connecting = false;
     let reconnectRequested = false;
@@ -150,7 +155,7 @@ export function App() {
     let controllerGeneration: number | undefined;
     let snapshotRevision = 0;
     let interruptionRevision = 0;
-    let refreshPromise: Promise<Snapshot> | undefined;
+    let refreshPromise: Promise<Snapshot | undefined> | undefined;
     const stopRenewal = (): void => {
       if (renewTimer !== undefined) window.clearInterval(renewTimer);
       renewTimer = undefined;
@@ -159,18 +164,25 @@ export function App() {
       interruptionRevision += 1;
       setResynchronizing(true);
     };
-    const refreshSnapshot = (): Promise<Snapshot> => {
+    const refreshSnapshot = (): Promise<Snapshot | undefined> => {
       snapshotRevision += 1;
       if (refreshPromise) return refreshPromise;
-      const refresh = async (): Promise<Snapshot> => {
+      const protectedRefresh = <T,>(request: Promise<T>): Promise<T> =>
+        request.catch((error: unknown) => {
+          if (!stopped && error instanceof ApiClientError && error.status === 401) {
+            endAuthentication("Your session has ended. Sign in again.");
+          }
+          throw error;
+        });
+      const refresh = async (): Promise<Snapshot | undefined> => {
         while (!stopped) {
           const revision = snapshotRevision;
           const interruption = interruptionRevision;
           const savedRevision = savedConnectionsRevision.current;
           const [current, report, saved] = await Promise.all([
-            api.getSnapshot(),
-            api.getDiagnosticReport(),
-            api.listSavedConnections(),
+            protectedRefresh(api.getSnapshot()),
+            protectedRefresh(api.getDiagnosticReport()),
+            protectedRefresh(api.listSavedConnections()),
           ]);
           if (stopped) return current;
           if (interruption !== interruptionRevision) continue;
@@ -179,14 +191,13 @@ export function App() {
             setSavedConnections(saved.savedConnections);
             setStorageMode(saved.mode);
           }
-          setSnapshot(current);
+          acceptSnapshot(current);
           if (eventStreamHealthy.current && navigator.onLine) setResynchronizing(false);
           controllerGeneration = current.controller.controllerGeneration;
           if (current.controller.role === "controller") startRenewal();
           else stopRenewal();
           if (revision === snapshotRevision) return current;
         }
-        return api.getSnapshot();
       };
       refreshPromise = refresh().finally(() => {
         refreshPromise = undefined;
@@ -197,6 +208,7 @@ export function App() {
       if (controllerGeneration === undefined || renewTimer !== undefined) return;
       renewTimer = window.setInterval(() => {
         void api.renewControllerLease(controllerGeneration!).catch(() => {
+          if (stopped) return;
           stopRenewal();
           markValuesStale();
           void refreshSnapshot().catch(() => undefined);
@@ -223,7 +235,7 @@ export function App() {
       source = undefined;
       try {
         const current = await refreshSnapshot();
-        if (stopped) return;
+        if (stopped || !current) return;
         const eventSource = new EventSource(`/api/v1/events?afterSequence=${current.sequence}`);
         source = eventSource;
         eventSource.onopen = () => {
@@ -236,6 +248,7 @@ export function App() {
           const envelope = JSON.parse(event.data) as { type: string; payload: { reason?: string } };
           if (envelope.type === "snapshot-required" && envelope.payload.reason === "gap") markValuesStale();
           void refreshSnapshot().catch(() => {
+            if (stopped) return;
             markValuesStale();
             retry();
           });
@@ -274,11 +287,13 @@ export function App() {
     };
     window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
-    controllerControls.current = {
+    sessionControls.current = {
       setGeneration: (generation) => {
         controllerGeneration = generation;
       },
       startRenewal,
+      refreshSnapshot,
+      stop,
     };
     void api
       .attachController()
@@ -291,7 +306,8 @@ export function App() {
       .catch(() => {
         void connectEvents();
       });
-    return () => {
+    function stop(): void {
+      if (stopped) return;
       stopped = true;
       eventStreamHealthy.current = false;
       source?.close();
@@ -299,9 +315,44 @@ export function App() {
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("online", onOnline);
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
-      controllerControls.current = undefined;
-    };
+      sessionControls.current = undefined;
+    }
+    return stop;
   }, [authenticated]);
+
+  function acceptSnapshot(next: Snapshot): void {
+    setSnapshot((current) => {
+      const previousGeneration = current?.connection.connectionGeneration;
+      const nextGeneration = next.connection.connectionGeneration;
+      return previousGeneration !== undefined && nextGeneration !== undefined && nextGeneration < previousGeneration
+        ? current
+        : next;
+    });
+  }
+
+  function endAuthentication(reason?: string): void {
+    sessionControls.current?.stop();
+    authenticationRevision.current += 1;
+    setAuthenticated(false);
+    setPassword("");
+    setSnapshot(undefined);
+    setResynchronizing(false);
+    setSelection(undefined);
+    setDiscovery(undefined);
+    setManagerDiscovery(undefined);
+    setEndpointUrl("");
+    setSavedConnections([]);
+    setStorageMode("durable");
+    setSavedDraft(emptySavedConnection());
+    setSelectedConnectionId(undefined);
+    setSavedSecret(undefined);
+    setConnectionDialogOpen(false);
+    setDiagnostics([]);
+    setSearchQuery("");
+    setWorking(false);
+    setSignOutMessage(undefined);
+    setMessage(reason);
+  }
 
   async function login(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -317,22 +368,37 @@ export function App() {
     }
   }
 
-  async function withWorking(action: () => Promise<void>, fallback: string): Promise<void> {
+  async function withWorking<Result>(
+    action: (wait: <T>(request: Promise<T>) => Promise<T>) => Promise<Result>,
+    fallback: string,
+    onError = setMessage,
+  ): Promise<Result | undefined> {
+    const revision = authenticationRevision.current;
+    const stillAuthenticated = () => revision === authenticationRevision.current;
+    async function wait<T>(request: Promise<T>): Promise<T> {
+      const result = await request.catch((error: unknown) => {
+        if (!stillAuthenticated()) throw new Error("The authentication session changed.");
+        throw error;
+      });
+      if (!stillAuthenticated()) throw new Error("The authentication session changed.");
+      return result;
+    }
     setMessage(undefined);
+    setSignOutMessage(undefined);
     setWorking(true);
     try {
-      await action();
+      return await action(wait);
     } catch (error) {
-      setMessage(failureMessage(error, fallback));
+      if (stillAuthenticated()) onError(failureMessage(error, fallback));
     } finally {
-      setWorking(false);
+      if (stillAuthenticated()) setWorking(false);
     }
   }
 
   async function discoverEndpoints(): Promise<void> {
     setDiscovery(undefined);
-    await withWorking(async () => {
-      const result = await api.discoverOpcUaEndpoints({ endpointUrl }, snapshot!.controller.controllerGeneration);
+    await withWorking(async (wait) => {
+      const result = await wait(api.discoverOpcUaEndpoints({ endpointUrl }, snapshot!.controller.controllerGeneration));
       setDiscovery({ requestedUrl: endpointUrl, result });
     }, "Endpoint discovery failed.");
   }
@@ -352,12 +418,11 @@ export function App() {
 
   async function connect(): Promise<void> {
     if (!anonymousEndpoint) return;
-    await withWorking(async () => {
-      const current = await api.connectOpcUa(
-        { endpointUrl: anonymousEndpoint.endpointUrl },
-        snapshot!.controller.controllerGeneration,
+    await withWorking(async (wait) => {
+      const current = await wait(
+        api.connectOpcUa({ endpointUrl: anonymousEndpoint.endpointUrl }, snapshot!.controller.controllerGeneration),
       );
-      setSnapshot(current);
+      acceptSnapshot(current);
       clearResynchronizing();
     }, "The OPC UA Server connection failed.");
   }
@@ -375,27 +440,29 @@ export function App() {
   }
 
   async function saveSaved(): Promise<void> {
-    await withWorking(async () => {
+    await withWorking(async (wait) => {
       const id = savedDraft.id || crypto.randomUUID();
-      await api.saveSavedConnection(
-        id,
-        {
-          name: savedDraft.name,
-          endpoint: savedDraft.endpoint,
-          securityPolicy: savedDraft.securityPolicy,
-          securityMode: savedDraft.securityMode,
-          ...(savedDraft.username ? { username: savedDraft.username } : {}),
-          ...(savedDraft.serverCertificatePin ? { serverCertificatePin: savedDraft.serverCertificatePin } : {}),
-          ...(savedDraft.certificateReviewRequired ? { certificateReviewRequired: true } : {}),
-        },
-        snapshot!.controller.controllerGeneration,
+      await wait(
+        api.saveSavedConnection(
+          id,
+          {
+            name: savedDraft.name,
+            endpoint: savedDraft.endpoint,
+            securityPolicy: savedDraft.securityPolicy,
+            securityMode: savedDraft.securityMode,
+            ...(savedDraft.username ? { username: savedDraft.username } : {}),
+            ...(savedDraft.serverCertificatePin ? { serverCertificatePin: savedDraft.serverCertificatePin } : {}),
+            ...(savedDraft.certificateReviewRequired ? { certificateReviewRequired: true } : {}),
+          },
+          snapshot!.controller.controllerGeneration,
+        ),
       );
       savedConnectionsRevision.current += 1;
       setSavedSecret(undefined);
       setSavedDraft((current) => ({ ...current, id }));
       setSelectedConnectionId(id);
       setManagerDiscovery(undefined);
-      const saved = await api.listSavedConnections();
+      const saved = await wait(api.listSavedConnections());
       setSavedConnections(saved.savedConnections);
       setStorageMode(saved.mode);
       setEndpointUrl(
@@ -407,8 +474,8 @@ export function App() {
 
   async function deleteSaved(id: string): Promise<void> {
     if (!window.confirm("Delete this Saved Connection?")) return;
-    await withWorking(async () => {
-      await api.deleteSavedConnection(id, snapshot!.controller.controllerGeneration);
+    await withWorking(async (wait) => {
+      await wait(api.deleteSavedConnection(id, snapshot!.controller.controllerGeneration));
       savedConnectionsRevision.current += 1;
       setSavedConnections((current) => current.filter((connection) => connection.id !== id));
       if (savedDraft.id === id) newSaved();
@@ -420,105 +487,106 @@ export function App() {
 
   async function connectSaved(connection: SavedConnection): Promise<void> {
     const userSecret = savedSecretForTarget(savedSecret, connection.id);
-    if (savedSecret?.targetId !== connection.id) setSavedSecret(undefined);
-    await withWorking(async () => {
-      const current = await api.connectSavedConnection(
-        connection.id,
-        userSecret ? { userSecret } : {},
-        snapshot!.controller.controllerGeneration,
-      );
-      setSnapshot(current);
-    }, "The Saved Connection could not be connected.");
     setSavedSecret(undefined);
+    await withWorking(async (wait) => {
+      const current = await wait(
+        api.connectSavedConnection(
+          connection.id,
+          userSecret ? { userSecret } : {},
+          snapshot!.controller.controllerGeneration,
+        ),
+      );
+      acceptSnapshot(current);
+    }, "The Saved Connection could not be connected.");
   }
 
   async function disconnect(): Promise<void> {
-    await withWorking(async () => {
-      const current = await api.disconnectOpcUa(snapshot!.controller.controllerGeneration);
-      setSnapshot(current);
+    await withWorking(async (wait) => {
+      const current = await wait(api.disconnectOpcUa(snapshot!.controller.controllerGeneration));
+      acceptSnapshot(current);
       clearResynchronizing();
-      setSelectedNodeId(undefined);
+      setSelection(undefined);
       setDiscovery(undefined);
     }, "The OPC UA Server could not be disconnected.");
   }
 
-  async function browse(nodeId: string): Promise<"success" | "rate-limited" | "failed"> {
-    setMessage(undefined);
-    setWorking(true);
-    try {
-      await api.browseAddressSpace({ nodeId }, snapshot!.controller.controllerGeneration);
-      setSnapshot(await api.getSnapshot());
-      return "success";
-    } catch (error) {
-      setMessage(failureMessage(error, "Address Space browsing failed."));
-      return error instanceof ApiClientError && error.error?.code === "browse_budget_exhausted"
-        ? "rate-limited"
-        : "failed";
-    } finally {
-      setWorking(false);
-    }
+  async function browse(nodeId: string) {
+    return withWorking(async (wait) => {
+      try {
+        return await wait(api.browseAddressSpace({ nodeId }, snapshot!.controller.controllerGeneration));
+      } catch (error) {
+        if (
+          error instanceof ApiClientError &&
+          error.status === 429 &&
+          error.error?.code === "browse_budget_exhausted"
+        ) {
+          return { rateLimited: error.message };
+        }
+        throw error;
+      }
+    }, "Address Space browsing failed.");
   }
 
   async function search(): Promise<void> {
-    await withWorking(async () => {
-      await api.searchAddressSpace({ query: searchQuery }, snapshot!.controller.controllerGeneration);
-      setSnapshot(await api.getSnapshot());
+    await withWorking(async (wait) => {
+      await wait(api.searchAddressSpace({ query: searchQuery }, snapshot!.controller.controllerGeneration));
+      if (sessionControls.current) await wait(sessionControls.current.refreshSnapshot());
       clearResynchronizing();
     }, "Address Space Search failed.");
   }
 
   async function inspectVariable(nodeId: string): Promise<void> {
-    setSelectedNodeId(nodeId);
+    setSelection({ nodeId, connectionKey });
     if (controllerRole !== "controller" || !snapshot || snapshot.connection.state !== "connected") return;
-    await withWorking(async () => {
-      setSnapshot(await api.inspectVariable({ nodeId }, snapshot.controller.controllerGeneration));
+    await withWorking(async (wait) => {
+      acceptSnapshot(await wait(api.inspectVariable({ nodeId }, snapshot.controller.controllerGeneration)));
       clearResynchronizing();
     }, "Variable Node Inspection failed.");
   }
 
   async function addToWatchlist(nodeId: string): Promise<void> {
     if (!snapshot) return;
-    await withWorking(async () => {
-      setSnapshot(await api.addToWatchlist({ nodeId }, snapshot.controller.controllerGeneration));
+    await withWorking(async (wait) => {
+      acceptSnapshot(await wait(api.addToWatchlist({ nodeId }, snapshot.controller.controllerGeneration)));
       clearResynchronizing();
     }, "The Variable Node could not be added to the Watchlist.");
   }
 
   async function removeFromWatchlist(nodeId: string): Promise<void> {
     if (!snapshot) return;
-    await withWorking(async () => {
-      setSnapshot(await api.removeFromWatchlist({ nodeId }, snapshot.controller.controllerGeneration));
+    await withWorking(async (wait) => {
+      acceptSnapshot(await wait(api.removeFromWatchlist({ nodeId }, snapshot.controller.controllerGeneration)));
       clearResynchronizing();
     }, "The Variable Node could not be removed from the Watchlist.");
   }
 
   async function recoverControl(): Promise<void> {
-    await withWorking(async () => {
-      const controller = await api.recoverController();
-      controllerControls.current?.setGeneration(controller.controllerGeneration);
+    await withWorking(async (wait) => {
+      const controller = await wait(api.recoverController());
+      sessionControls.current?.setGeneration(controller.controllerGeneration);
       setSnapshot((current) => current && { ...current, controller });
-      controllerControls.current?.startRenewal();
+      sessionControls.current?.startRenewal();
     }, "Control recovery failed.");
   }
 
   async function takeOver(): Promise<void> {
-    await withWorking(async () => {
-      const controller = await api.takeOverController();
-      controllerControls.current?.setGeneration(controller.controllerGeneration);
+    await withWorking(async (wait) => {
+      const controller = await wait(api.takeOverController());
+      sessionControls.current?.setGeneration(controller.controllerGeneration);
       setSnapshot((current) => current && { ...current, controller });
-      controllerControls.current?.startRenewal();
+      sessionControls.current?.startRenewal();
     }, "Control transfer failed.");
   }
 
   async function logout(): Promise<void> {
-    await withWorking(async () => {
-      await api.logoutAdmin();
-      setAuthenticated(false);
-      setPassword("");
-      setSavedSecret(undefined);
-      setDiscovery(undefined);
-      setManagerDiscovery(undefined);
-    }, "Sign-out failed.");
+    await withWorking(
+      async (wait) => {
+        await wait(api.logoutAdmin());
+        endAuthentication();
+      },
+      "Sign-out failed.",
+      setSignOutMessage,
+    );
   }
 
   const searchScreen = workspaceLocation === "#search";
@@ -613,6 +681,11 @@ export function App() {
                   Sign out
                 </button>
               </header>
+              {signOutMessage && (
+                <p className="error workspace-notice" role="alert">
+                  {signOutMessage}
+                </p>
+              )}
               {insecureDevelopment && (
                 <p className="warning workspace-notice" role="status">
                   Insecure development mode is enabled. Do not expose this server publicly.
@@ -670,10 +743,12 @@ export function App() {
                   onControl={() => void (snapshot?.controller.recoverable ? recoverControl() : takeOver())}
                   onDiscover={(connection) => {
                     setManagerDiscovery(undefined);
-                    void withWorking(async () => {
-                      const result = await api.discoverOpcUaEndpoints(
-                        { endpointUrl: connection.endpoint },
-                        snapshot!.controller.controllerGeneration,
+                    void withWorking(async (wait) => {
+                      const result = await wait(
+                        api.discoverOpcUaEndpoints(
+                          { endpointUrl: connection.endpoint },
+                          snapshot!.controller.controllerGeneration,
+                        ),
                       );
                       setManagerDiscovery({ id: connection.id, endpoint: connection.endpoint, result });
                     }, "Endpoint discovery failed.");
@@ -682,7 +757,7 @@ export function App() {
                 />
               )}
               <ServerExplorer
-                key={`${snapshot?.connection.state}-${snapshot?.connection.endpoint ?? ""}`}
+                key={`${snapshot?.connection.state}-${connectionKey}`}
                 visible={explorerScreen}
                 searchOnly={searchScreen}
                 snapshot={snapshot}

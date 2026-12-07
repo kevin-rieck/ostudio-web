@@ -101,8 +101,7 @@ label {
 .secondary:hover:not(:disabled) {
   background: var(--selected);
 }
-.eyebrow,
-.nav-label {
+.eyebrow {
   color: var(--muted);
   font-size: 0.72rem;
   font-weight: 750;
@@ -218,25 +217,6 @@ label {
   text-transform: capitalize;
   font-weight: 700;
 }
-.active-connection {
-  margin-bottom: 1.25rem;
-}
-.active-connection .endpoint {
-  font-size: 1.05rem;
-  font-weight: 600;
-}
-.session-status {
-  color: var(--muted);
-  font-size: 0.83rem;
-}
-.connection-details {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1rem;
-  border-top: 1px solid var(--outline);
-  padding-top: 1rem;
-  margin-bottom: 0;
-}
 dt {
   color: var(--muted);
   font-size: 0.72rem;
@@ -248,60 +228,6 @@ dd {
   margin: 0.35rem 0 0;
   overflow-wrap: anywhere;
 }
-.dashboard-columns {
-  display: grid;
-  grid-template-columns: minmax(0, 1.7fr) minmax(250px, 1fr);
-  gap: 1.25rem;
-  align-items: start;
-}
-.dashboard-primary,
-.dashboard-secondary {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
-}
-.reconnect-credentials {
-  display: grid;
-  gap: 0.75rem;
-}
-.saved-list {
-  list-style: none;
-  padding: 0;
-  margin-bottom: 0;
-}
-.saved-list li {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.45rem;
-  border-top: 1px solid var(--outline);
-  padding: 0.85rem 0;
-  overflow-wrap: anywhere;
-}
-.saved-list li:last-child {
-  padding-bottom: 0;
-}
-.compact button {
-  font-size: 0.8rem;
-  padding: 0.45rem 0.6rem;
-}
-.review-badge {
-  color: #f7bb62;
-  font-size: 0.8rem;
-}
-.address-space-area {
-  display: grid;
-  gap: 1.25rem;
-  margin-top: 1.25rem;
-}
-.address-space-area ul {
-  padding-left: 1.3rem;
-  overflow-wrap: anywhere;
-}
-.address-space-area li {
-  margin: 0.5rem 0;
-}
 .inspection-card dl {
   display: grid;
   grid-template-columns: minmax(110px, 1fr) 2fr;
@@ -309,15 +235,6 @@ dd {
 }
 .inspection-card dd {
   margin: 0;
-}
-.snapshot-footer {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0.5rem;
-  margin-top: 2rem;
-  color: var(--muted);
-  font-size: 0.75rem;
 }
 .connection-dialog {
   width: min(600px, calc(100% - 2rem));
@@ -398,17 +315,11 @@ dd {
   color: var(--muted);
   font-size: 0.8rem;
 }
-@media (max-width: 800px) {
-  .dashboard-columns {
-    grid-template-columns: 1fr;
-  }
-}
 @media (max-width: 500px) {
   .intro {
     align-items: flex-start;
     flex-direction: column;
   }
-  .connection-details,
   .form-row {
     grid-template-columns: 1fr 1fr;
   }
@@ -487,10 +398,6 @@ dd {
 .screen-list .actions {
   align-items: end;
 }
-.manager-columns {
-  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
-}
-.manager-primary,
 .active-server {
   display: grid;
   gap: 0.8rem;
@@ -724,12 +631,6 @@ dd {
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
   gap: 24px;
 }
-.manager-primary {
-  gap: 24px;
-}
-.manager-primary .screen-list h2 {
-  font-size: 20px;
-}
 @media (max-width: 800px) {
   .workspace {
     grid-template-columns: 1fr;
@@ -792,8 +693,7 @@ dd {
 .address-tree li {
   margin: 0;
 }
-.tree-row,
-.tree-root-heading {
+.tree-row {
   display: flex;
   align-items: center;
   gap: 0.25rem;

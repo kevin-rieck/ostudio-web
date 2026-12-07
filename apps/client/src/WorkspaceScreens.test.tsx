@@ -100,7 +100,7 @@ describe("ServerExplorer search", () => {
           working={false}
           searchQuery=""
           onSearchQuery={() => undefined}
-          onBrowse={async () => "success"}
+          onBrowse={async () => undefined}
           onSearch={() => undefined}
           onInspect={() => undefined}
           onAdd={() => undefined}
@@ -163,7 +163,7 @@ describe("ServerExplorer Address Space", () => {
           working={false}
           searchQuery="Objects"
           onSearchQuery={() => undefined}
-          onBrowse={async () => "success"}
+          onBrowse={async () => undefined}
           onSearch={() => undefined}
           onInspect={() => undefined}
           onAdd={() => undefined}

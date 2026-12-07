@@ -189,12 +189,16 @@
         },
         "responses": {
           "200": {
-            "description": "Bounded Address Space references.",
+            "description": "Bounded Address Space references. Exhaustion of the Troubleshooting Session browse limit returns a truncated result, with zero requests if no cached result is available.",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BrowseResult" } } }
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "409": { "$ref": "#/components/responses/ControllerUnavailable" },
+          "429": {
+            "description": "The browse interval has not elapsed. The transient error code is browse_budget_exhausted.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } }
+          },
           "502": { "$ref": "#/components/responses/InternalError" }
         }
       }
@@ -803,6 +807,7 @@
         "required": ["state"],
         "properties": {
           "state": { "type": "string", "enum": ["disconnected", "connecting", "connected", "recovering", "lost"] },
+          "connectionGeneration": { "type": "integer", "minimum": 0 },
           "endpoint": { "type": "string", "maxLength": 2048 },
           "securityPolicy": { "type": "string", "maxLength": 128 },
           "securityMode": { "type": "string", "enum": ["None", "Sign", "SignAndEncrypt"] },
@@ -1011,7 +1016,7 @@
       },
       "CorrelationId": {
         "type": "string",
-        "pattern": "^cor-[A-Za-z0-9]{20,64}$",
+        "pattern": "^cor-[A-Za-z0-9_-]{20,64}$",
         "minLength": 24,
         "maxLength": 68
       },

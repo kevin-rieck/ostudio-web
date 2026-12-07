@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type {
   AddressSpaceNode,
+  BrowseResult,
   DiscoveredEndpoint,
   EndpointDiscoveryResult,
   SavedConnection,
@@ -353,7 +354,7 @@ interface ExplorerProps {
   message?: string;
   searchQuery: string;
   onSearchQuery(value: string): void;
-  onBrowse(id: string): Promise<"success" | "rate-limited" | "failed">;
+  onBrowse(id: string): Promise<BrowseResult | { rateLimited: string } | undefined>;
   onSearch(): void;
   onInspect(id: string): void;
   onAdd(id: string): void;
@@ -361,96 +362,132 @@ interface ExplorerProps {
   onCopyError(): void;
 }
 
+const addressSpaceRoot = "i=84";
+const maxTreeRows = 500;
+
+type BranchView = { root: string; nodeId: string };
+type BrowseNavigation = { view: BranchView; history: BranchView[] };
+
 export function ServerExplorer(props: ExplorerProps) {
   const { snapshot, selectedNodeId, working } = props;
-  const [history, setHistory] = useState<string[]>([]);
-  const [treeRoot, setTreeRoot] = useState(snapshot?.browsed?.nodeId);
-  const [branches, setBranches] = useState<Record<string, NonNullable<Snapshot["browsed"]>>>({});
-  const [expanded, setExpanded] = useState<string[]>(snapshot?.browsed ? [snapshot.browsed.nodeId] : []);
+  const snapshotBranch = snapshot?.browsed;
+  const [initialRoot, setInitialRoot] = useState(snapshotBranch?.nodeId);
+  const [navigation, setNavigation] = useState<BrowseNavigation>();
+  const [branches, setBranches] = useState<Record<string, BrowseResult>>(() =>
+    snapshotBranch ? { [snapshotBranch.nodeId]: snapshotBranch } : {},
+  );
+  const [expanded, setExpanded] = useState<string[]>(snapshotBranch ? [snapshotBranch.nodeId] : []);
+  const [retry, setRetry] = useState<{ navigation: BrowseNavigation; message: string }>();
+  const [budgetExhausted, setBudgetExhausted] = useState(false);
+  const expand = (nodeId: string): void => {
+    setExpanded((current) => (current.includes(nodeId) ? current : [...current, nodeId]));
+  };
   useEffect(() => {
-    if (snapshot?.browsed) {
-      const branch = snapshot.browsed;
-      setBranches((current) => ({ ...current, [branch.nodeId]: branch }));
-      setTreeRoot((current) => current ?? branch.nodeId);
+    if (snapshotBranch) {
+      setBranches((current) => ({ ...current, [snapshotBranch.nodeId]: snapshotBranch }));
+      setInitialRoot((current) => current ?? snapshotBranch.nodeId);
     }
-  }, [snapshot?.browsed]);
+  }, [snapshotBranch]);
   useEffect(() => {
-    const nodeId = snapshot?.browsed?.nodeId;
-    if (nodeId) setExpanded((current) => (current.includes(nodeId) ? current : [...current, nodeId]));
-  }, [snapshot?.browsed?.nodeId]);
-  const [retry, setRetry] = useState<{ nodeId: string; nextHistory: string[]; asRoot: boolean }>();
+    if (snapshotBranch?.nodeId) expand(snapshotBranch.nodeId);
+  }, [snapshotBranch?.nodeId]);
+  const defaultRoot = initialRoot ?? addressSpaceRoot;
+  const { view, history } = navigation ?? { view: { root: defaultRoot, nodeId: defaultRoot }, history: [] };
+  const { root } = view;
+  const viewedBranch = branches[view.nodeId];
   const controller = snapshot?.controller.role === "controller";
-  const browse = (nodeId: string, nextHistory: string[], asRoot = false): void => {
+  const browse = (next: BrowseNavigation): void => {
     setRetry(undefined);
+    setBudgetExhausted(false);
+    const { nodeId, root } = next.view;
+    const show = (): void => {
+      setNavigation(next);
+      expand(root);
+      expand(nodeId);
+    };
+    if (branches[nodeId]) {
+      show();
+      return;
+    }
     void props.onBrowse(nodeId).then((result) => {
-      if (result === "success") {
-        setHistory(nextHistory);
-        if (asRoot || !nextHistory.length) setTreeRoot(nodeId);
-        setExpanded((current) => (current.includes(nodeId) ? current : [...current, nodeId]));
-      } else if (result === "rate-limited") setRetry({ nodeId, nextHistory, asRoot });
+      if (!result) return;
+      if ("rateLimited" in result) setRetry({ navigation: next, message: result.rateLimited });
+      else if (result.truncated && result.requests === 0) setBudgetExhausted(true);
+      else {
+        setBranches((current) => ({ ...current, [result.nodeId]: result }));
+        show();
+      }
     });
   };
-  const navigate = (id: string, variable: boolean): void => {
+  const navigate = (id: string, variable: boolean, asRoot = false): void => {
     if (variable) {
       setRetry(undefined);
       props.onInspect(id);
-    } else browse(id, snapshot?.browsed ? [...history, snapshot.browsed.nodeId] : history);
+    } else {
+      const nextView = { root: asRoot ? id : root, nodeId: id };
+      const sameView = nextView.root === root && nextView.nodeId === view.nodeId;
+      browse({ view: nextView, history: sameView ? history : [...history, view] });
+    }
   };
-  const treeBranches = snapshot?.browsed ? { ...branches, [snapshot.browsed.nodeId]: snapshot.browsed } : branches;
-  const root = treeRoot ?? "i=84";
-  const rootOpen = expanded.includes(root) && Boolean(treeBranches[root]);
-  const rootName = root === "i=84" ? "Root (i=84)" : root === "i=85" ? "Objects" : root;
+  const rootOpen = expanded.includes(root) && Boolean(branches[root]);
+  const rootName = root === addressSpaceRoot ? "Root (i=84)" : root === "i=85" ? "Objects" : root;
   const toggleRoot = (): void => {
     if (rootOpen) setExpanded((current) => current.filter((id) => id !== root));
-    else if (treeBranches[root]) setExpanded((current) => [...current, root]);
-    else browse(root, []);
+    else if (branches[root]) expand(root);
+    else browse({ view: { root, nodeId: root }, history });
   };
+  let rowsRemaining = maxTreeRows - 1;
+  let treeTruncated = false;
   const renderBranch = (nodeId: string, ancestors: string[]): ReactNode => {
-    const branch = treeBranches[nodeId];
+    const branch = branches[nodeId];
     if (!branch || !expanded.includes(nodeId) || ancestors.includes(nodeId)) return null;
-    return (
-      <ul className="address-tree">
-        {branch.references.map((reference, index) => {
-          const variable = reference.nodeClass === "Variable";
-          const method = reference.nodeClass === "Method";
-          const open = expanded.includes(reference.nodeId);
-          return (
-            <li key={`${reference.nodeId}-${index}`}>
-              <div className="tree-row">
-                {!variable && !method && (
-                  <button
-                    type="button"
-                    className="tree-toggle"
-                    aria-label={`${open ? "Collapse" : "Expand"} ${reference.displayName.text ?? reference.nodeId}`}
-                    aria-expanded={open}
-                    disabled={working || (!controller && !treeBranches[reference.nodeId])}
-                    onClick={() => {
-                      if (open) setExpanded((current) => current.filter((id) => id !== reference.nodeId));
-                      else if (treeBranches[reference.nodeId]) setExpanded((current) => [...current, reference.nodeId]);
-                      else navigate(reference.nodeId, false);
-                    }}
-                  >
-                    {open ? "▾" : "▸"}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="secondary node-choice tree-node"
-                  aria-pressed={variable ? props.selectedNodeId === reference.nodeId : undefined}
-                  disabled={working || method || (!controller && !variable)}
-                  onClick={() => navigate(reference.nodeId, variable)}
-                >
-                  {reference.displayName.text ?? reference.browseName.name ?? reference.nodeId}{" "}
-                  <span>· {reference.nodeClass}</span>
-                </button>
-              </div>
-              {method && <p className="muted tree-note">Method Calls are not available in the web app.</p>}
-              {renderBranch(reference.nodeId, [...ancestors, nodeId])}
-            </li>
-          );
-        })}
-      </ul>
-    );
+    const rows: ReactNode[] = [];
+    const path = [...ancestors, nodeId];
+    for (const [index, reference] of branch.references.entries()) {
+      if (rowsRemaining === 0) {
+        treeTruncated = true;
+        break;
+      }
+      rowsRemaining -= 1;
+      const variable = reference.nodeClass === "Variable";
+      const method = reference.nodeClass === "Method";
+      const open = expanded.includes(reference.nodeId);
+      rows.push(
+        <li key={`${reference.nodeId}-${index}`}>
+          <div className="tree-row">
+            {!variable && !method && (
+              <button
+                type="button"
+                className="tree-toggle"
+                aria-label={`${open ? "Collapse" : "Expand"} ${reference.displayName.text ?? reference.nodeId}`}
+                aria-expanded={open}
+                disabled={working || (!controller && !branches[reference.nodeId])}
+                onClick={() => {
+                  if (open) setExpanded((current) => current.filter((id) => id !== reference.nodeId));
+                  else if (branches[reference.nodeId]) expand(reference.nodeId);
+                  else navigate(reference.nodeId, false);
+                }}
+              >
+                {open ? "▾" : "▸"}
+              </button>
+            )}
+            <button
+              type="button"
+              className="secondary node-choice tree-node"
+              aria-pressed={variable ? props.selectedNodeId === reference.nodeId : undefined}
+              disabled={working || method || (!controller && !variable)}
+              onClick={() => navigate(reference.nodeId, variable)}
+            >
+              {reference.displayName.text ?? reference.browseName.name ?? reference.nodeId}{" "}
+              <span>· {reference.nodeClass}</span>
+            </button>
+          </div>
+          {method && <p className="muted tree-note">Method Calls are not available in the web app.</p>}
+          {renderBranch(reference.nodeId, path)}
+        </li>,
+      );
+    }
+    return rows.length > 0 ? <ul className="address-tree">{rows}</ul> : null;
   };
   const searchForm = controller ? (
     <form
@@ -475,14 +512,15 @@ export function ServerExplorer(props: ExplorerProps) {
     </form>
   ) : null;
   if (props.visible === false) return null;
+  const message = props.message ?? retry?.message;
   return (
     <main className="dashboard screen explorer-screen" aria-label="Server Explorer">
       {(!snapshot || snapshot.connection.state !== "connected") && (
         <h1 className="explorer-fallback-heading">{props.searchOnly ? "Address Space Search" : "Address Space"}</h1>
       )}
-      {props.message && (
+      {message && (
         <p className="error" role="alert">
-          {props.message}
+          {message}
         </p>
       )}
       {props.resynchronizing && (
@@ -549,9 +587,19 @@ export function ServerExplorer(props: ExplorerProps) {
                     type="button"
                     className="secondary"
                     disabled={working}
-                    onClick={() => browse(history[history.length - 1]!, history.slice(0, -1), true)}
+                    onClick={() => browse({ view: history[history.length - 1]!, history: history.slice(0, -1) })}
                   >
                     Back
+                  </button>
+                )}
+                {(root !== addressSpaceRoot || view.nodeId !== addressSpaceRoot) && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={working}
+                    onClick={() => browse({ view: { root: addressSpaceRoot, nodeId: addressSpaceRoot }, history: [] })}
+                  >
+                    Return to Root
                   </button>
                 )}
                 {retry && (
@@ -559,19 +607,25 @@ export function ServerExplorer(props: ExplorerProps) {
                     type="button"
                     className="secondary"
                     disabled={working}
-                    onClick={() => browse(retry.nodeId, retry.nextHistory, retry.asRoot)}
+                    onClick={() => browse(retry.navigation)}
                   >
-                    Retry browse {retry.nodeId}
+                    Retry browse {retry.navigation.view.nodeId}
                   </button>
                 )}
               </>
             )}
             {!props.searchOnly && (
               <>
-                {snapshot.browsed && (
+                {viewedBranch && (
                   <p>
-                    Browsing {snapshot.browsed.nodeId} · {snapshot.browsed.status.name}
-                    {snapshot.browsed.truncated ? " · Results truncated" : ""}
+                    Browsing {viewedBranch.nodeId} · {viewedBranch.status.name}
+                    {viewedBranch.truncated ? " · Results truncated" : ""}
+                  </p>
+                )}
+                {budgetExhausted && (
+                  <p role="status">
+                    The Troubleshooting Session browse limit has been reached. Previously browsed nodes are still
+                    available.
                   </p>
                 )}
                 <div className="tree-root">
@@ -581,7 +635,7 @@ export function ServerExplorer(props: ExplorerProps) {
                       className="tree-toggle"
                       aria-label={`${rootOpen ? "Collapse" : "Expand"} ${rootName}`}
                       aria-expanded={rootOpen}
-                      disabled={working || (!controller && !treeBranches[root])}
+                      disabled={working || (!controller && !branches[root])}
                       onClick={toggleRoot}
                     >
                       {rootOpen ? "▾" : "▸"}
@@ -589,14 +643,17 @@ export function ServerExplorer(props: ExplorerProps) {
                     <button
                       type="button"
                       className="secondary node-choice tree-node"
-                      disabled={working || (!controller && !treeBranches[root])}
+                      disabled={working || (!controller && !branches[root])}
                       onClick={toggleRoot}
                     >
                       {rootName}
                     </button>
                   </div>
                   {renderBranch(root, [])}
-                  {rootOpen && treeBranches[root]?.references.length === 0 && <p>No references returned.</p>}
+                  {treeTruncated && (
+                    <p role="status">Address Space tree truncated. Collapse branches to see more nodes.</p>
+                  )}
+                  {rootOpen && branches[root]?.references.length === 0 && <p>No references returned.</p>}
                 </div>
                 {!snapshot.browsed && !controller && (
                   <p>Address Space nodes will appear when the Controller browses.</p>
@@ -629,14 +686,7 @@ export function ServerExplorer(props: ExplorerProps) {
                             working || match.nodeClass === "Method" || (!controller && match.nodeClass !== "Variable")
                           }
                           onClick={() => {
-                            if (match.nodeClass === "Variable") navigate(match.nodeId, true);
-                            else {
-                              browse(
-                                match.nodeId,
-                                snapshot.browsed ? [...history, snapshot.browsed.nodeId] : history,
-                                true,
-                              );
-                            }
+                            navigate(match.nodeId, match.nodeClass === "Variable", true);
                             window.location.hash = "#address-space";
                           }}
                         >

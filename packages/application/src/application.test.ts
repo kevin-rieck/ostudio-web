@@ -885,6 +885,66 @@ describe("application facade", () => {
     expect(delays).toEqual([1_000]);
   });
 
+  it("resolves Variable Node Inspection names from an earlier browse without Address Space Search", async () => {
+    let now = Date.parse("2026-01-01T00:00:00.000Z");
+    const opcua = client();
+    const connect = opcua.connect;
+    opcua.connect = async (request) => {
+      const session = await connect(request);
+      return {
+        ...session,
+        browse: async ({ nodeId }) => ({
+          ...(await session.browse({ nodeId })),
+          nodeId,
+          references:
+            nodeId === "parent-a"
+              ? [
+                  {
+                    nodeId: "level",
+                    browseName: { namespaceIndex: 2, name: "level" },
+                    displayName: { text: "Tank level" },
+                    nodeClass: "Variable",
+                    isForward: true,
+                  },
+                ]
+              : [],
+        }),
+        read: (async (request: OpcUaReadRequest | OpcUaReadRequest[]) => {
+          if (!Array.isArray(request)) return session.read(request);
+          return (await session.read(request)).map((item) =>
+            item.attributeId === 2
+              ? {
+                  ...item,
+                  dataValue: {
+                    ...item.dataValue,
+                    value: { dataType: "Int32", arrayType: "Scalar", value: 2 } as const,
+                  },
+                }
+              : item,
+          );
+        }) as OpcUaSession["read"],
+      };
+    };
+    const application = createApplication({
+      clientFactory: () => opcua,
+      savedConnections: store,
+      clock: { now: () => new Date(now) },
+      events: { publish: () => undefined },
+    });
+    await application.connect({ endpointUrl: "opc.tcp://plc:4840" });
+    await application.browse({ nodeId: "parent-a" });
+    now += 1_000;
+    await application.browse({ nodeId: "parent-b" });
+    now += 1_000;
+
+    expect(application.snapshot().search.results).toEqual([]);
+    expect((await application.inspectVariable("level")).metadata).toMatchObject({
+      browseName: { name: "level" },
+      displayName: { text: "Tank level" },
+    });
+    expect(application.snapshot().browsed?.nodeId).toBe("parent-b");
+  });
+
   it("does not retry inspection browsing on a replacement session", async () => {
     let resume!: () => void;
     let timerStarted!: () => void;

@@ -1086,7 +1086,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
         }
         const source = state;
         const reference = source.browsed?.references.find((candidate) => candidate.nodeId === nodeId);
-        const result = source.search.results.find((candidate) => candidate.nodeId === nodeId);
+        const names = source.search.results.find((candidate) => candidate.nodeId === nodeId) ?? indexed.get(nodeId);
         let browseResult;
         try {
           browseResult = await browse({ nodeId }, false);
@@ -1138,8 +1138,8 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
           arrayDimensions.every((dimension) => Number.isSafeInteger(dimension) && dimension >= 0)
             ? { arrayDimensions }
             : {}),
-          ...(!reference && result?.browseName ? { browseName: { namespaceIndex: 0, name: result.browseName } } : {}),
-          ...(!reference && result?.displayName ? { displayName: { text: result.displayName } } : {}),
+          ...(!reference && names?.browseName ? { browseName: { namespaceIndex: 0, name: names.browseName } } : {}),
+          ...(!reference && names?.displayName ? { displayName: { text: names.displayName } } : {}),
           ...(low !== undefined || high !== undefined
             ? { range: { ...(low !== undefined ? { low } : {}), ...(high !== undefined ? { high } : {}) } }
             : {}),
