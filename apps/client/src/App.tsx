@@ -4,9 +4,11 @@ import { DiagnosticReportScreen, SessionTrendScreen, WatchlistScreen } from "./S
 import {
   ApiClientError,
   createApiClient,
+  type CertificateReview,
   type DiagnosticReport,
   type DiscoveredEndpoint,
   type EndpointDiscoveryResult,
+  type MountedCredentialInventory,
   type SavedConnection,
   type Snapshot,
 } from "@ostudio/contracts";
@@ -99,6 +101,8 @@ export function App() {
   const savedConnectionsRevision = useRef(0);
   const [storageMode, setStorageMode] = useState<"durable" | "ephemeral">("durable");
   const [savedDraft, setSavedDraft] = useState<SavedConnection>(emptySavedConnection);
+  const [mounted, setMounted] = useState<MountedCredentialInventory>({ certificates: [], keys: [] });
+  const [review, setReview] = useState<{ id: string; result: CertificateReview; accepted: boolean }>();
   const [connectionDialogOpen, setConnectionDialogOpen] = useState(false);
   const [selectedConnectionId, setSelectedConnectionId] = useState<string>();
   const connectionDialog = useRef<HTMLDialogElement>(null);
@@ -109,6 +113,10 @@ export function App() {
     if (connectionDialogOpen && !dialog.open) dialog.showModal();
     if (!connectionDialogOpen && dialog.open) dialog.close();
   }, [connectionDialogOpen]);
+
+  useEffect(() => {
+    setReview(undefined);
+  }, [snapshot?.controller.controllerGeneration, controllerRole, connectionDialogOpen]);
 
   const [savedSecret, setSavedSecret] = useState<SavedConnectionSecret>();
   const [diagnostics, setDiagnostics] = useState<DiagnosticReport>([]);
@@ -179,14 +187,16 @@ export function App() {
           const revision = snapshotRevision;
           const interruption = interruptionRevision;
           const savedRevision = savedConnectionsRevision.current;
-          const [current, report, saved] = await Promise.all([
+          const [current, report, saved, inventory] = await Promise.all([
             protectedRefresh(api.getSnapshot()),
             protectedRefresh(api.getDiagnosticReport()),
             protectedRefresh(api.listSavedConnections()),
+            protectedRefresh(api.listMountedCredentials()),
           ]);
           if (stopped) return current;
           if (interruption !== interruptionRevision) continue;
           setDiagnostics(report);
+          setMounted(inventory);
           if (savedRevision === savedConnectionsRevision.current) {
             setSavedConnections(saved.savedConnections);
             setStorageMode(saved.mode);
@@ -344,6 +354,8 @@ export function App() {
     setSavedConnections([]);
     setStorageMode("durable");
     setSavedDraft(emptySavedConnection());
+    setMounted({ certificates: [], keys: [] });
+    setReview(undefined);
     setSelectedConnectionId(undefined);
     setSavedSecret(undefined);
     setConnectionDialogOpen(false);
@@ -404,16 +416,21 @@ export function App() {
   }
 
   function configureEndpoint(endpoint: DiscoveredEndpoint, connection = emptySavedConnection()): void {
-    setSavedDraft({
+    editSaved({
       ...connection,
       endpoint: endpoint.endpointUrl,
       securityMode: endpoint.securityMode,
       securityPolicy: endpoint.securityPolicyUri,
-      serverCertificatePin: endpoint.serverCertificateFingerprint,
+      ...(endpoint.securityMode === "None"
+        ? { clientCertificateReference: undefined, clientKeyReference: undefined }
+        : {}),
+      serverCertificatePin:
+        connection.endpoint === endpoint.endpointUrl &&
+        connection.securityMode === endpoint.securityMode &&
+        connection.securityPolicy === endpoint.securityPolicyUri
+          ? connection.serverCertificatePin
+          : undefined,
     });
-    setSavedSecret(undefined);
-    setMessage(undefined);
-    setConnectionDialogOpen(true);
   }
 
   async function connect(): Promise<void> {
@@ -428,6 +445,7 @@ export function App() {
   }
 
   function editSaved(connection: SavedConnection): void {
+    setReview(undefined);
     setSavedDraft({ ...connection });
     setSavedSecret(undefined);
     setMessage(undefined);
@@ -435,13 +453,50 @@ export function App() {
   }
 
   function newSaved(): void {
+    setReview(undefined);
     setSavedDraft(emptySavedConnection());
     setSavedSecret(undefined);
   }
 
+  function updateDraftIdentity(
+    changes: Partial<Pick<SavedConnection, "endpoint" | "securityPolicy" | "securityMode">>,
+  ): void {
+    setReview(undefined);
+    setSavedDraft((current) => ({
+      ...current,
+      ...changes,
+      serverCertificatePin: undefined,
+      ...(changes.securityMode === "None"
+        ? { clientCertificateReference: undefined, clientKeyReference: undefined }
+        : {}),
+    }));
+  }
+
+  async function reviewCertificate(): Promise<void> {
+    await withWorking(async (wait) => {
+      const id = savedDraft.id || review?.id || crypto.randomUUID();
+      setReview(undefined);
+      const result = await wait(
+        api.reviewSavedConnectionCertificate(
+          id,
+          {
+            endpoint: savedDraft.endpoint,
+            securityPolicy: savedDraft.securityPolicy,
+            securityMode: savedDraft.securityMode,
+          },
+          snapshot!.controller.controllerGeneration,
+        ),
+      );
+      setReview({ id, result, accepted: false });
+    }, "Certificate review could not be started.");
+  }
+
+  const acceptedReview = review?.accepted ? review : undefined;
+  const trustedPin = acceptedReview ? acceptedReview.result.fingerprint : savedDraft.serverCertificatePin;
+
   async function saveSaved(): Promise<void> {
     await withWorking(async (wait) => {
-      const id = savedDraft.id || crypto.randomUUID();
+      const id = savedDraft.id || acceptedReview?.id || crypto.randomUUID();
       await wait(
         api.saveSavedConnection(
           id,
@@ -451,15 +506,26 @@ export function App() {
             securityPolicy: savedDraft.securityPolicy,
             securityMode: savedDraft.securityMode,
             ...(savedDraft.username ? { username: savedDraft.username } : {}),
-            ...(savedDraft.serverCertificatePin ? { serverCertificatePin: savedDraft.serverCertificatePin } : {}),
-            ...(savedDraft.certificateReviewRequired ? { certificateReviewRequired: true } : {}),
+            ...(savedDraft.clientCertificateReference
+              ? { clientCertificateReference: savedDraft.clientCertificateReference }
+              : {}),
+            ...(savedDraft.clientKeyReference ? { clientKeyReference: savedDraft.clientKeyReference } : {}),
+            ...(acceptedReview ? { certificateReviewId: acceptedReview.result.reviewId } : {}),
+            ...(trustedPin ? { serverCertificatePin: trustedPin } : {}),
+            ...(savedDraft.certificateReviewRequired && !acceptedReview ? { certificateReviewRequired: true } : {}),
           },
           snapshot!.controller.controllerGeneration,
         ),
       );
       savedConnectionsRevision.current += 1;
       setSavedSecret(undefined);
-      setSavedDraft((current) => ({ ...current, id }));
+      setSavedDraft((current) => ({
+        ...current,
+        id,
+        serverCertificatePin: trustedPin,
+        certificateReviewRequired: acceptedReview ? undefined : current.certificateReviewRequired,
+      }));
+      setReview(undefined);
       setSelectedConnectionId(id);
       setManagerDiscovery(undefined);
       const saved = await wait(api.listSavedConnections());
@@ -845,19 +911,12 @@ export function App() {
                     {message}
                   </p>
                 )}
-                {savedDraft.certificateReviewRequired && (
+                {savedDraft.certificateReviewRequired && !acceptedReview && (
                   <div className="warning" role="alert">
                     <p>
                       This Saved Connection contains legacy certificate details. Review the endpoint, security settings,
                       and server certificate SHA-256 pin before accepting and saving.
                     </p>
-                    <button
-                      type="button"
-                      disabled={working}
-                      onClick={() => setSavedDraft((current) => ({ ...current, certificateReviewRequired: false }))}
-                    >
-                      Accept reviewed certificate details
-                    </button>
                   </div>
                 )}
                 <fieldset>
@@ -876,7 +935,8 @@ export function App() {
                     Endpoint URL *
                     <input
                       value={savedDraft.endpoint}
-                      onChange={(event) => setSavedDraft((current) => ({ ...current, endpoint: event.target.value }))}
+                      disabled={working}
+                      onChange={(event) => updateDraftIdentity({ endpoint: event.target.value })}
                       placeholder="opc.tcp://localhost:4840"
                       maxLength={2048}
                       required
@@ -890,9 +950,8 @@ export function App() {
                       Security policy
                       <input
                         value={savedDraft.securityPolicy}
-                        onChange={(event) =>
-                          setSavedDraft((current) => ({ ...current, securityPolicy: event.target.value }))
-                        }
+                        disabled={working}
+                        onChange={(event) => updateDraftIdentity({ securityPolicy: event.target.value })}
                         maxLength={256}
                         required
                       />
@@ -901,11 +960,9 @@ export function App() {
                       Security mode
                       <select
                         value={savedDraft.securityMode}
+                        disabled={working}
                         onChange={(event) =>
-                          setSavedDraft((current) => ({
-                            ...current,
-                            securityMode: event.target.value as SavedConnection["securityMode"],
-                          }))
+                          updateDraftIdentity({ securityMode: event.target.value as SavedConnection["securityMode"] })
                         }
                       >
                         <option value="None">None</option>
@@ -914,22 +971,82 @@ export function App() {
                       </select>
                     </label>
                   </div>
-                  <label>
-                    Server certificate SHA-256 pin
-                    <input
-                      value={savedDraft.serverCertificatePin ?? ""}
-                      onChange={(event) =>
-                        setSavedDraft((current) => ({ ...current, serverCertificatePin: event.target.value }))
-                      }
-                      placeholder="sha256:…"
-                      pattern="sha256:[0-9a-f]{64}"
-                      required={savedDraft.securityMode !== "None" && !savedDraft.certificateReviewRequired}
-                      aria-describedby="pin-help"
-                    />
-                  </label>
-                  <p className="field-help" id="pin-help">
-                    Required for Sign or Sign and Encrypt. With security set to None, server identity is unverified.
-                  </p>
+                  <div className="form-row">
+                    <label>
+                      Client Certificate
+                      <select
+                        disabled={working || savedDraft.securityMode === "None"}
+                        value={savedDraft.clientCertificateReference ?? ""}
+                        onChange={(event) =>
+                          setSavedDraft((current) => ({
+                            ...current,
+                            clientCertificateReference: event.target.value || undefined,
+                          }))
+                        }
+                      >
+                        <option value="">Select mounted Client Certificate</option>
+                        {mounted.certificates.map((item) => (
+                          <option key={item.reference} value={item.reference}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Private key
+                      <select
+                        disabled={working || savedDraft.securityMode === "None"}
+                        value={savedDraft.clientKeyReference ?? ""}
+                        onChange={(event) =>
+                          setSavedDraft((current) => ({
+                            ...current,
+                            clientKeyReference: event.target.value || undefined,
+                          }))
+                        }
+                      >
+                        <option value="">Select mounted private key</option>
+                        {mounted.keys.map((item) => (
+                          <option key={item.reference} value={item.reference}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <p className="field-help endpoint">Trusted server certificate: {trustedPin ?? "not accepted"}</p>
+                  {connectionDialogOpen && savedDraft.securityMode === "None" && (
+                    <p className="warning" role="status">
+                      SecurityPolicy None: OPC UA Server identity is unverified.
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={
+                      working || controllerRole !== "controller" || !savedDraft.endpoint || !savedDraft.securityPolicy
+                    }
+                    onClick={() => void reviewCertificate()}
+                  >
+                    Review OPC UA Server identity
+                  </button>
+                  {review && !review.accepted && (
+                    <div className="warning endpoint" role="alert">
+                      {review.result.previousFingerprint && (
+                        <p>Previously accepted: {review.result.previousFingerprint}</p>
+                      )}
+                      <p>
+                        {review.result.fingerprint
+                          ? `Discovered SHA-256 fingerprint: ${review.result.fingerprint}`
+                          : "SecurityPolicy None: OPC UA Server identity is unverified."}
+                      </p>
+                      <button
+                        type="button"
+                        disabled={working || controllerRole !== "controller"}
+                        onClick={() => setReview({ ...review, accepted: true })}
+                      >
+                        Accept reviewed OPC UA Server identity
+                      </button>
+                    </div>
+                  )}
                 </fieldset>
                 <fieldset>
                   <legend>Authentication</legend>
@@ -959,7 +1076,14 @@ export function App() {
                 >
                   Cancel
                 </button>
-                <button type="submit" disabled={working}>
+                <button
+                  type="submit"
+                  disabled={
+                    working ||
+                    controllerRole !== "controller" ||
+                    (savedDraft.securityMode !== "None" && !trustedPin && !savedDraft.certificateReviewRequired)
+                  }
+                >
                   {savedDraft.id ? "Save Saved Connection" : "Save Connection"}
                 </button>
               </div>

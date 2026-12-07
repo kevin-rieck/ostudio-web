@@ -7,6 +7,10 @@ test("Connection Manager navigation and Saved Connection form use real state wit
   const savedConnections: SavedConnection[] = [];
   const requests: SavedConnectionRequest[] = [];
   const reconnectRequests: { id: string; userSecret?: string }[] = [];
+  const fingerprint = `sha256:${"a".repeat(64)}`;
+  const certificateReference = `cert-${"b".repeat(64)}`;
+  const keyReference = `key-${"c".repeat(64)}`;
+  let reviewedId: string | undefined;
   const currentSnapshot = {
     sequence: 0,
     buildVersion: "test",
@@ -43,6 +47,16 @@ test("Connection Manager navigation and Saved Connection form use real state wit
       await route.fulfill({ json: [] });
     } else if (path === "/api/v1/saved-connections") {
       await route.fulfill({ json: { mode: "durable", savedConnections } });
+    } else if (path === "/api/v1/opcua/mounted-credentials") {
+      await route.fulfill({
+        json: {
+          certificates: [{ reference: certificateReference, label: "PLC client" }],
+          keys: [{ reference: keyReference, label: "PLC key" }],
+        },
+      });
+    } else if (path.endsWith("/certificate-review")) {
+      reviewedId = path.split("/").at(-2);
+      await route.fulfill({ json: { reviewId: "review-token", fingerprint } });
     } else if (path.endsWith("/connect") && path.startsWith("/api/v1/saved-connections/")) {
       reconnectRequests.push({ id: path.split("/").at(-2)!, ...route.request().postDataJSON() });
       await route.fulfill({ json: currentSnapshot });
@@ -95,15 +109,24 @@ test("Connection Manager navigation and Saved Connection form use real state wit
   await expect(dialog.getByLabel("Endpoint URL")).toBeFocused();
   await dialog.getByLabel("Endpoint URL").fill("opc.tcp://plc.example:4840");
   await dialog.getByLabel("Security mode").selectOption("SignAndEncrypt");
-  await dialog.getByRole("button", { name: "Save Connection" }).click();
-  await expect(dialog.getByLabel("Server certificate SHA-256 pin")).toBeFocused();
-  expect(requests).toHaveLength(0);
-  await dialog.getByLabel("Server certificate SHA-256 pin").fill("sha256:invalid");
-  await dialog.getByRole("button", { name: "Save Connection" }).click();
-  await expect(dialog.getByLabel("Server certificate SHA-256 pin")).toBeFocused();
-  expect(requests).toHaveLength(0);
-  await dialog.getByLabel("Server certificate SHA-256 pin").fill(`sha256:${"a".repeat(64)}`);
   await dialog.getByLabel("Security policy").fill("Basic256Sha256");
+  const save = dialog.getByRole("button", { name: "Save Connection" });
+  const review = dialog.getByRole("button", { name: "Review OPC UA Server identity" });
+  const accept = dialog.getByRole("button", { name: "Accept reviewed OPC UA Server identity" });
+  await expect(save).toBeDisabled();
+  await review.click();
+  await expect(dialog.getByText(`Discovered SHA-256 fingerprint: ${fingerprint}`)).toBeVisible();
+  await expect(save).toBeDisabled();
+  await accept.click();
+  await expect(save).toBeEnabled();
+  await dialog.getByLabel("Endpoint URL").fill("opc.tcp://plc.example:4841");
+  await expect(save).toBeDisabled();
+  await dialog.getByLabel("Endpoint URL").fill("opc.tcp://plc.example:4840");
+  await expect(save).toBeDisabled();
+  await review.click();
+  await accept.click();
+  await dialog.getByLabel("Client Certificate").selectOption({ label: "PLC client" });
+  await dialog.getByLabel("Private key").selectOption({ label: "PLC key" });
   await dialog.getByLabel("Username").fill("engineer");
   await expect(dialog.locator('input[type="password"]')).toHaveCount(0);
   await dialog.getByRole("button", { name: "Save Connection" }).click();
@@ -116,9 +139,13 @@ test("Connection Manager navigation and Saved Connection form use real state wit
       securityPolicy: "Basic256Sha256",
       securityMode: "SignAndEncrypt",
       username: "engineer",
-      serverCertificatePin: `sha256:${"a".repeat(64)}`,
+      clientCertificateReference: certificateReference,
+      clientKeyReference: keyReference,
+      certificateReviewId: "review-token",
+      serverCertificatePin: fingerprint,
     },
   ]);
+  expect(savedConnections[0]?.id).toBe(reviewedId);
   await create.click();
   await dialog.getByLabel("Saved Connection name").fill("Cancelled");
   await dialog.getByLabel("Endpoint URL").fill("opc.tcp://cancelled.example:4840");
@@ -241,6 +268,8 @@ test("lost-session disconnect and stale Saved Connection refresh", async ({ page
     else if (path === "/api/v1/controller/attach") await route.fulfill({ json: snapshot.controller });
     else if (path === "/api/v1/snapshot") await route.fulfill({ json: snapshot });
     else if (path === "/api/v1/diagnostics") await route.fulfill({ json: [] });
+    else if (path === "/api/v1/opcua/mounted-credentials")
+      await route.fulfill({ json: { certificates: [], keys: [] } });
     else if (path === "/api/v1/opcua/disconnect") {
       disconnects += 1;
       state = "disconnected";

@@ -45,7 +45,10 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     const configured = page.getByRole("dialog", { name: "Create Connection" });
     await expect(configured.getByLabel("Endpoint URL")).toHaveValue(fixture.endpointUrl);
     await expect(configured.getByLabel("Security mode")).toHaveValue("SignAndEncrypt");
-    await expect(configured.getByLabel("Server certificate SHA-256 pin")).toHaveValue(/^sha256:[0-9a-f]{64}$/);
+    await expect(configured.getByText("Trusted server certificate: not accepted")).toBeVisible();
+    await configured.getByRole("button", { name: "Review OPC UA Server identity" }).click();
+    await expect(configured.getByText(/Discovered SHA-256 fingerprint: sha256:[0-9a-f]{64}/)).toBeVisible();
+    await expect(configured.getByRole("button", { name: "Save Connection" })).toBeDisabled();
     await configured.getByRole("button", { name: "Cancel" }).click();
     await discovery.getByLabel("Endpoint URL").fill("opc.tcp://another-server:4840");
     await expect(page.getByRole("button", { name: "Configure Saved Connection" })).toHaveCount(0);
@@ -78,8 +81,9 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
       -1,
     );
     await expect(details.getByRole("button", { name: "Reconnect" })).toBeVisible();
-    await expect(savedList.getByText("None / None")).toBeVisible();
-    await expect(savedList.getByText("Anonymous")).toBeVisible();
+    const savedRow = savedList.getByRole("listitem").filter({ hasText: `${connectionName} edited` });
+    await expect(savedRow.getByText("None / None")).toBeVisible();
+    await expect(savedRow.getByText("Anonymous")).toBeVisible();
     await page.getByRole("button", { name: "Discover endpoints" }).click();
     await expect(page.getByRole("heading", { name: "Discovered endpoints" })).toBeVisible();
     await page.setViewportSize({ width: 1600, height: 1000 });
@@ -247,9 +251,6 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await screenshot("diagnostics-mobile");
-    const diagnosticTable = page.getByRole("region", { name: "Diagnostic records table" });
-    await diagnosticTable.focus();
-    await expect(diagnosticTable).toBeFocused();
     await page.setViewportSize({ width: 1280, height: 1024 });
     const downloadPromise = page.waitForEvent("download");
     await page.getByRole("link", { name: "Export Diagnostic Report" }).click();
@@ -356,6 +357,9 @@ async function mockWorkspace(page: Page, readSnapshot: () => Snapshot) {
   await page.route("**/api/v1/controller/renew?*", (route) => route.fulfill({ status: 204 }));
   await page.route("**/api/v1/snapshot", (route) => route.fulfill({ json: readSnapshot() }));
   await page.route("**/api/v1/diagnostics", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/v1/opcua/mounted-credentials", (route) =>
+    route.fulfill({ json: { certificates: [], keys: [] } }),
+  );
   await page.route("**/api/v1/saved-connections", (route) =>
     route.fulfill({ json: { mode: "ephemeral", savedConnections: [] } }),
   );
@@ -541,6 +545,9 @@ test("protected refresh distinguishes expiry from temporary errors and sign-out 
   );
   await page.goto("/#diagnostic-report");
   await expect(page.getByRole("cell", { name: "Prior session" })).toBeVisible();
+  const diagnosticTable = page.getByRole("region", { name: "Diagnostic records table" });
+  await diagnosticTable.focus();
+  await expect(diagnosticTable).toBeFocused();
   for (const tab of ["Session Trend", "Diagnostic Logs"]) {
     await page.getByRole("link", { name: tab, exact: true }).click();
     await page.getByRole("button", { name: "Sign out" }).click();
