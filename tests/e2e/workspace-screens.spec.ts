@@ -24,13 +24,12 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     await page.getByLabel("Admin password").fill("correct horse battery staple");
     await page.getByRole("button", { name: "Sign in" }).click();
     const control = page.getByRole("button", { name: /Take over control|Recover control/ });
-    await expect(page.getByText(/(?:connected|disconnected) · (?:Controller|Observer) · Read-Only Mode/)).toBeVisible();
+    await expect(
+      page.getByText(/(?:connected|disconnected|lost) · (?:Controller|Observer) · Read-Only Mode/),
+    ).toBeVisible();
     if (await control.isVisible()) await control.click();
-    const disconnect = page.getByRole("button", { name: "Disconnect", exact: true });
+    const disconnect = page.getByRole("button", { name: "Disconnect active connection" });
     if ((await disconnect.isVisible()) && (await disconnect.isEnabled())) await disconnect.click();
-    await page.getByRole("link", { name: "Connection Manager" }).click();
-    const clearLost = page.getByRole("button", { name: "Disconnect active connection" });
-    if ((await clearLost.isVisible()) && (await clearLost.isEnabled())) await clearLost.click();
     await expect(page.getByRole("heading", { name: "Connect to an OPC UA Server" })).toBeVisible();
     const discovery = page.getByRole("region", { name: "Endpoint Discovery" });
     await discovery.getByLabel("Endpoint URL").fill(fixture.endpointUrl);
@@ -189,7 +188,7 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     const timestampsBox = (await inspection.getByRole("region", { name: "Timestamps" }).boundingBox())!;
     expect(timestampsBox.x).toBeGreaterThan(metadataBox.x);
     expect(timestampsBox.y).toBeCloseTo(metadataBox.y, 0);
-    await expect(page.locator(".explorer-status [role=status]")).not.toContainText("Loading");
+    await expect(page.locator(".explorer-status")).not.toContainText("Loading");
     await screenshot("address-space-desktop");
     await page.getByRole("link", { name: "Search", exact: true }).click();
     const searchPanel = page.getByRole("region", { name: "Search query and results" });
@@ -199,7 +198,7 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     await expect(searchInput).toHaveValue("WorkspaceTemperature");
     await expect(searchResult).toBeVisible();
     await expect(searchPanel.getByText(/result\(s\); coverage/)).toBeVisible();
-    await expect(page.locator(".explorer-status [role=status]")).not.toContainText("Loading");
+    await expect(page.locator(".explorer-status")).not.toContainText("Loading");
     await screenshot("search-desktop");
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

@@ -10,7 +10,7 @@ const password = "correct horse battery staple";
 async function ensureController(page: import("@playwright/test").Page): Promise<void> {
   await page.getByRole("link", { name: "Connection Manager", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Connect to an OPC UA Server" })).toBeVisible();
-  const controller = page.getByText(/(?:connected|disconnected) · Controller · Read-Only Mode/);
+  const controller = page.getByText(/(?:connected|disconnected|lost) · Controller · Read-Only Mode/);
   const recover = page.getByRole("button", { name: "Recover control", exact: true });
   const takeover = page.getByRole("button", { name: "Take over control", exact: true });
   await expect(controller.or(recover).or(takeover)).toBeVisible();
@@ -21,7 +21,7 @@ async function ensureController(page: import("@playwright/test").Page): Promise<
 
 async function establishDisconnectedController(page: import("@playwright/test").Page): Promise<void> {
   await ensureController(page);
-  const disconnect = page.getByRole("button", { name: "Disconnect", exact: true });
+  const disconnect = page.getByRole("button", { name: "Disconnect active connection" });
   if ((await disconnect.isVisible()) && (await disconnect.isEnabled())) await disconnect.click();
   await expect(page.getByText(/disconnected · Controller · Read-Only Mode/)).toBeVisible();
 }
@@ -42,7 +42,7 @@ async function disconnectAndSignOut(page: import("@playwright/test").Page): Prom
   await signOut.waitFor({ state: "visible", timeout: 5_000 }).catch(() => undefined);
   if (!(await signOut.isVisible())) return;
   await ensureController(page);
-  const disconnect = page.getByRole("button", { name: "Disconnect", exact: true });
+  const disconnect = page.getByRole("button", { name: "Disconnect active connection" });
   if ((await disconnect.isVisible()) && (await disconnect.isEnabled())) await disconnect.click();
   await signOut.click();
 }
@@ -257,7 +257,8 @@ test("controller inspects and watches a Variable Node while observers follow, st
 
     await watchlistRow.getByRole("button", { name: "Remove Temperature from Watchlist" }).click();
     await expect(page.getByText(/No watched Variable Nodes/)).toBeVisible();
-    await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+    await page.getByRole("link", { name: "Connection Manager", exact: true }).click();
+    await page.getByRole("button", { name: "Disconnect active connection" }).click();
   } finally {
     await page
       .context()

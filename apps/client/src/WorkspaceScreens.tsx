@@ -358,7 +358,6 @@ interface ExplorerProps {
   onInspect(id: string): void;
   onAdd(id: string): void;
   onRemove(id: string): void;
-  onControl(): void;
   onCopyError(): void;
 }
 
@@ -491,27 +490,23 @@ export function ServerExplorer(props: ExplorerProps) {
           Live Values are stale while OPC UA Studio resynchronizes.
         </p>
       )}
-      <div className="explorer-status">
-        <span className="endpoint">{snapshot?.connection.endpoint ?? "No active OPC UA Server connection"}</span>
-        <span role="status">
-          {snapshot
-            ? `${snapshot.connection.state} · ${controller ? "Controller" : "Observer"}${working ? " · Loading…" : ""}`
-            : "Loading session…"}
-        </span>
-      </div>
-      {snapshot && !controller && (
+      <p className="explorer-status" role="status">
+        {snapshot
+          ? `${snapshot.connection.state} · ${controller ? "Controller" : "Observer"}${working ? " · Loading…" : ""}`
+          : "Loading session…"}
+      </p>
+      {snapshot?.connection.state === "connected" && !controller && (
         <p>
           Only the Controller can browse, search, or refresh inspection.{" "}
-          <button type="button" disabled={working} onClick={props.onControl}>
-            {snapshot.controller.recoverable ? "Recover control" : "Take over control"}
-          </button>
+          <a href="#connections">Open Connection Manager</a> to get control.
         </p>
       )}
       {!snapshot ? null : snapshot.connection.state !== "connected" ? (
         <>
           <section className="card">
             <p>Connect to an OPC UA Server to browse the Address Space. Retained Live Values may be stale.</p>
-            <a href="#saved-connections">Open Connection Manager</a>
+            <a href="#connections">Open Connection Manager</a>
+            {!controller && " to get control and connect."}
           </section>
           {!props.searchOnly && selectedNodeId && (
             <VariableObservation

@@ -605,24 +605,13 @@ export function App() {
                       </span>
                     )}
                   </div>
-                  {snapshot?.connection.state === "connected" && (
+                  {snapshot?.connection.endpoint && (
                     <span className="topbar-endpoint">{snapshot.connection.endpoint}</span>
                   )}
                 </div>
-                <div className="topbar-actions">
-                  {snapshot?.connection.state === "connected" && controllerRole === "controller" ? (
-                    <button type="button" className="secondary" disabled={working} onClick={() => void disconnect()}>
-                      Disconnect
-                    </button>
-                  ) : snapshot?.connection.state !== "connected" ? (
-                    <a className="header-connect" href="#connections">
-                      Connect
-                    </a>
-                  ) : null}
-                  <button type="button" className="topbar-action" onClick={() => void logout()} disabled={working}>
-                    Sign out
-                  </button>
-                </div>
+                <button type="button" className="topbar-action" onClick={() => void logout()} disabled={working}>
+                  Sign out
+                </button>
               </header>
               {insecureDevelopment && (
                 <p className="warning workspace-notice" role="status">
@@ -709,7 +698,6 @@ export function App() {
                 onInspect={(id) => void inspectVariable(id)}
                 onAdd={(id) => void addToWatchlist(id)}
                 onRemove={(id) => void removeFromWatchlist(id)}
-                onControl={() => void (snapshot?.controller.recoverable ? recoverControl() : takeOver())}
                 onCopyError={() => setMessage("Node identifier could not be copied.")}
               />
               {watchlistScreen && (

@@ -36,11 +36,12 @@ test("controller connects, browses and searches; observer follows and cannot ope
     const sessionStatus = page.getByRole("status", { name: "Session status" });
     await expect(sessionStatus.getByText("disconnected", { exact: true })).toBeVisible();
     await expect(sessionStatus.getByText("Read-Only Mode", { exact: true })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Connect", exact: true })).toBeVisible();
+    const managerLink = page.getByRole("link", { name: "Connection Manager", exact: true });
+    await expect(managerLink).toBeVisible();
     await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
     await page.getByRole("link", { name: "Search", exact: true }).click();
     await expect(page).toHaveURL(/#search$/);
-    await page.getByRole("link", { name: "Connection Manager", exact: true }).click();
+    await managerLink.click();
     const observer = await browser.newContext();
     try {
       const other = await observer.newPage();
@@ -50,18 +51,16 @@ test("controller connects, browses and searches; observer follows and cannot ope
       await expect(other.getByRole("heading", { name: "Connect to an OPC UA Server" })).toBeVisible();
       await expect(other.getByRole("button", { name: "Discover advertised endpoints" })).toHaveCount(0);
       await expect(other.getByRole("button", { name: "Browse", exact: true })).toHaveCount(0);
-      await expect(other.getByRole("button", { name: "Disconnect", exact: true })).toHaveCount(0);
+      await expect(other.getByRole("button", { name: "Disconnect active connection" })).toHaveCount(0);
       await page.getByLabel("Endpoint URL", { exact: true }).fill(fixture.endpointUrl);
       await page.getByRole("button", { name: "Discover advertised endpoints" }).click();
       await expect(page.getByRole("button", { name: "Connect anonymously" })).toBeEnabled();
       await page.getByRole("button", { name: "Connect anonymously" }).click();
       await expect(sessionStatus.getByText("connected", { exact: true })).toBeVisible();
       await expect(sessionStatus.getByText("Read-Only Mode", { exact: true })).toBeVisible();
-      for (const locator of [
-        sessionStatus,
-        page.getByRole("button", { name: "Disconnect", exact: true }),
-        page.getByRole("button", { name: "Sign out" }),
-      ]) {
+      const disconnect = page.getByRole("button", { name: "Disconnect active connection" });
+      await expect(disconnect).toBeEnabled();
+      for (const locator of [sessionStatus, managerLink, page.getByRole("button", { name: "Sign out" })]) {
         await expect(locator).toBeVisible();
         const box = await locator.boundingBox();
         expect(box).not.toBeNull();
@@ -72,6 +71,15 @@ test("controller connects, browses and searches; observer follows and cannot ope
       await expect(page.getByText("SecurityPolicy None: OPC UA Server identity is unverified.")).toBeVisible();
       await expect(other.getByText("SecurityPolicy None: OPC UA Server identity is unverified.")).toBeVisible();
       await page.getByRole("link", { name: "Address Space" }).click();
+      await expect(page.getByRole("banner").getByRole("button", { name: /Disconnect/ })).toHaveCount(0);
+      await expect(page.getByRole("banner").getByText(fixture.endpointUrl, { exact: true })).toBeVisible();
+      await expect(page.getByRole("main").getByText(fixture.endpointUrl, { exact: true })).toHaveCount(0);
+      await other.getByRole("link", { name: "Address Space" }).click();
+      await expect(other.getByRole("button", { name: /Take over control|Recover control/ })).toHaveCount(0);
+      const openManager = other.getByRole("link", { name: "Open Connection Manager", exact: true });
+      await openManager.press("Enter");
+      await expect(other).toHaveURL(/#connections$/);
+      await expect(other.getByRole("button", { name: "Take over control" })).toBeVisible();
       await other.getByRole("link", { name: "Address Space" }).click();
       await page.getByRole("button", { name: "Expand Root (i=84)" }).click();
       await expect(page.getByRole("button", { name: "Objects · Object", exact: true })).toBeVisible();
@@ -93,9 +101,12 @@ test("controller connects, browses and searches; observer follows and cannot ope
       await expect(page.getByRole("heading", { name: "Search results" })).toHaveCount(0);
       await page.getByRole("link", { name: "Search", exact: true }).click();
       await expect(page.getByText(/[1-9]\d* result\(s\); coverage/)).toBeVisible();
-      await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+      await managerLink.click();
+      await disconnect.click();
+      await expect(sessionStatus.getByText("disconnected", { exact: true })).toBeVisible();
+      await page.getByRole("link", { name: "Search", exact: true }).click();
       await expect(page.getByText(/result\(s\); coverage/)).toHaveCount(0);
-      await page.getByRole("link", { name: "Connection Manager", exact: true }).click();
+      await managerLink.click();
       await other.getByRole("link", { name: "Connection Manager", exact: true }).click();
       await expect(
         page.getByText(/(?:connected|disconnected) · (?:Controller|Observer) · Read-Only Mode/),

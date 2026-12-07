@@ -47,7 +47,8 @@ function render(state: Snapshot["connection"]["state"], working = false, empty =
 }
 
 describe("ConnectionManager recovery", () => {
-  it("allows disconnecting a lost session but not during another operation", () => {
+  it("allows disconnecting a connected or lost session but not during another operation", () => {
+    expect(render("connected")).toContain('class="secondary">Disconnect active connection</button>');
     expect(render("lost")).toContain('class="secondary">Disconnect active connection</button>');
     expect(render("lost", true)).toContain('class="secondary" disabled="">Disconnect active connection</button>');
     expect(render("connecting")).toContain('class="secondary" disabled="">Disconnect active connection</button>');
@@ -57,6 +58,8 @@ describe("ConnectionManager recovery", () => {
     expect(render("disconnected", false, true)).toContain("Create a Connection above, or discover a server below");
     const observer = render("disconnected", false, true, true);
     expect(observer).toContain("Take control to create a Connection or discover a server.");
+    expect(observer).toContain("Take over control</button>");
+    expect(observer).not.toContain("Disconnect active connection");
     expect(observer).not.toContain("+ Create Connection");
   });
 
@@ -102,7 +105,6 @@ describe("ServerExplorer search", () => {
           onInspect={() => undefined}
           onAdd={() => undefined}
           onRemove={() => undefined}
-          onControl={() => undefined}
           onCopyError={() => undefined}
         />,
       );
@@ -166,7 +168,6 @@ describe("ServerExplorer Address Space", () => {
           onInspect={() => undefined}
           onAdd={() => undefined}
           onRemove={() => undefined}
-          onControl={() => undefined}
           onCopyError={() => undefined}
         />,
       );

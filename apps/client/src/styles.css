@@ -699,33 +699,15 @@ dd {
   font-family: ui-monospace, monospace;
   overflow-wrap: anywhere;
 }
-.topbar-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  margin-inline-start: auto;
-}
-.topbar-actions button,
-.header-connect {
-  padding: 0.45rem 0.7rem;
-}
 .topbar-action {
+  margin-inline-start: auto;
+  padding: 0.45rem 0.7rem;
   color: var(--text);
   background: transparent;
   border-color: transparent;
 }
 .topbar-action:hover:not(:disabled) {
   background: var(--selected);
-}
-.header-connect {
-  border-radius: 4px;
-  background: var(--accent);
-  color: var(--canvas);
-  font-weight: 650;
-  text-decoration: none;
-}
-.header-connect:hover {
-  background: #a7def7;
 }
 .dashboard {
   padding: 40px;
@@ -1426,10 +1408,6 @@ dd {
   max-width: none;
 }
 .explorer-status {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0.25rem 1rem;
   margin-bottom: 0.75rem;
   color: var(--muted);
   font-size: 0.8rem;
