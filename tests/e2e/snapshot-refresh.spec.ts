@@ -86,16 +86,19 @@ test("slow snapshots progress during events and interrupted responses stay stale
     });
   });
 
-  await page.goto("/");
-  const watch = page.getByRole("button", { name: /Temperature:/ });
-  await expect(watch).toBeVisible();
+  await page.goto("/#watchlist-heading");
+  const liveValue = page
+    .getByRole("row")
+    .filter({ has: page.getByRole("button", { name: "Temperature", exact: true }) })
+    .locator("td.session-live-value");
+  await expect(liveValue).toBeVisible();
   await page.waitForTimeout(400);
-  const initial = await watch.textContent();
+  const initial = await liveValue.textContent();
   await page.evaluate(() => {
     const state = window as unknown as { emitSnapshotEvent: () => void; eventTimer: number };
     state.eventTimer = window.setInterval(state.emitSnapshotEvent, 50);
   });
-  await expect(watch).not.toHaveText(initial!, { timeout: 3_000 });
+  await expect(liveValue).not.toHaveText(initial!, { timeout: 3_000 });
   expect(await page.evaluate(() => (window as unknown as { eventTimer: number }).eventTimer)).toBeGreaterThan(0);
   const sourceCount = await page.evaluate(() => (window as unknown as { sourceCount: () => number }).sourceCount());
   failNext = true;
@@ -118,9 +121,9 @@ test("slow snapshots progress during events and interrupted responses stay stale
   await expect(page.getByText(/Live Values are stale while OPC UA Studio resynchronizes/)).toBeVisible();
   releaseOld();
   await freshRequest;
-  await expect(watch).not.toContainText("old");
+  await expect(liveValue).not.toContainText("old");
   await expect(page.getByText(/Live Values are stale while OPC UA Studio resynchronizes/)).toBeVisible();
   releaseFresh();
-  await expect(watch).toContainText("fresh");
+  await expect(liveValue).toContainText("fresh");
   await expect(page.getByText(/Live Values are stale while OPC UA Studio resynchronizes/)).toBeHidden();
 });

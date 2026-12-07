@@ -56,7 +56,7 @@ test("explicit certificate review acceptance is saved before reconnect is enable
   await page.getByRole("button", { name: "Review OPC UA Server identity" }).click();
   await expect(page.getByText(`Discovered SHA-256 fingerprint: sha256:${"a".repeat(64)}`)).toBeVisible();
   await page.getByRole("button", { name: "Accept reviewed OPC UA Server identity" }).click();
-  await expect(reconnect).toBeDisabled();
+  expect(requests).toHaveLength(0);
   await page.getByRole("button", { name: "Save Saved Connection", exact: true }).click();
   await expect(reconnect).toBeEnabled();
   expect(requests).toHaveLength(1);

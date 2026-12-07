@@ -200,6 +200,7 @@ export interface SafetyState {
 
 export interface ConnectionSummary {
   state: "disconnected" | "connecting" | "connected" | "recovering" | "lost";
+  connectionGeneration?: number;
   endpoint?: string;
   securityPolicy?: string;
   securityMode?: "None" | "Sign" | "SignAndEncrypt";

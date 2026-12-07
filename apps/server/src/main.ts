@@ -107,6 +107,7 @@ function snapshotForTransport(source: ApplicationSnapshot): Snapshot {
     safety: source.safety,
     connection: {
       state: source.connection.state === "connection-lost" ? "lost" : source.connection.state,
+      connectionGeneration: source.connection.connectionGeneration,
       ...(source.connection.endpointUrl ? { endpoint: source.connection.endpointUrl } : {}),
       ...(source.connection.securityPolicy ? { securityPolicy: source.connection.securityPolicy } : {}),
       ...(source.connection.securityMode ? { securityMode: source.connection.securityMode } : {}),
