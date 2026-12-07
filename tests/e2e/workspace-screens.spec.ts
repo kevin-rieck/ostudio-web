@@ -92,8 +92,13 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     await expect(page.getByText("connected · Controller · Read-Only Mode", { exact: true })).toBeVisible();
     await page.getByRole("link", { name: "Address Space" }).click();
     await expect(page.getByRole("heading", { name: "Address Space", exact: true })).toBeVisible();
-    await page.getByLabel("Node identifier").fill("i=84");
-    await page.getByRole("button", { name: "Browse", exact: true }).click();
+    await expect(page.getByRole("textbox")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Search results" })).toHaveCount(0);
+    expect(browseRequests).toBe(0);
+    const root = page.getByRole("button", { name: "Expand Root (i=84)" });
+    await root.focus();
+    await expect(root).toBeFocused();
+    await page.keyboard.press("Enter");
     await expect(page.getByText(/Browsing i=84/)).toBeVisible();
     await expect(page.getByText("No matches returned.")).toHaveCount(0);
     let objectsNodeId = "";
@@ -158,6 +163,9 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     expect((await inspectionResponse).status()).toBe(200);
     await page.getByRole("link", { name: "Address Space", exact: true }).click();
     await expect(page.getByRole("button", { name: "Collapse Objects" })).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByRole("textbox")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Search results" })).toHaveCount(0);
+    await expect(page.getByText(/result\(s\); coverage/)).toHaveCount(0);
     await expect(page.getByText(`Browsing ${objectsNodeId} · Good`, { exact: true })).toBeVisible();
     await expect(
       page.getByRole("region", { name: "Variable Node Inspection" }).getByText("ns=1;s=WorkspaceTemperature"),
@@ -167,12 +175,15 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     await expect(page.getByText("Browsing i=84 · Good", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Objects · Object" })).toBeVisible();
     await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.getByRole("link", { name: "Connection Manager" }).click();
     const headerSearch = page.getByLabel("Search Address Space from header");
     await headerSearch.fill("WorkspaceTemperature");
     await headerSearch.press("Enter");
     await expect(page.getByRole("heading", { name: "Address Space Search" })).toBeVisible();
     await expect(page.getByText(/result\(s\); coverage/)).toBeVisible();
     await page.getByRole("link", { name: "Address Space" }).click();
+    await expect(page.getByRole("textbox")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Search results" })).toHaveCount(0);
     const treePanel = page.getByRole("region", { name: "Address Space tree" });
     const inspection = page.getByRole("region", { name: "Variable Node Inspection" });
     const treeBox = (await treePanel.boundingBox())!;

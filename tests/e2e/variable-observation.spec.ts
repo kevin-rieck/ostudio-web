@@ -127,7 +127,7 @@ test("controller inspects and watches a Variable Node while observers follow, st
     }, generation);
     await page.getByRole("link", { name: "Address Space", exact: true }).click();
     await page.waitForTimeout(1_100);
-    await page.getByRole("button", { name: "Browse", exact: true }).click();
+    await page.getByRole("button", { name: "Expand Root (i=84)" }).click();
     await page.waitForTimeout(1_100);
     await page.getByRole("button", { name: "Objects · Object", exact: true }).click();
     await page.getByRole("button", { name: "Temperature · Variable", exact: true }).click();

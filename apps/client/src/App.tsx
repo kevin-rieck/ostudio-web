@@ -110,7 +110,6 @@ export function App() {
 
   const [savedSecret, setSavedSecret] = useState<SavedConnectionSecret>();
   const [diagnostics, setDiagnostics] = useState<DiagnosticReport>([]);
-  const [browseNodeId, setBrowseNodeId] = useState("i=84");
   const [searchQuery, setSearchQuery] = useState("");
   const [working, setWorking] = useState(false);
   const eventStreamHealthy = useRef(false);
@@ -443,12 +442,11 @@ export function App() {
     }, "The OPC UA Server could not be disconnected.");
   }
 
-  async function browse(nodeId = browseNodeId): Promise<"success" | "rate-limited" | "failed"> {
+  async function browse(nodeId: string): Promise<"success" | "rate-limited" | "failed"> {
     setMessage(undefined);
     setWorking(true);
     try {
       await api.browseAddressSpace({ nodeId }, snapshot!.controller.controllerGeneration);
-      setBrowseNodeId(nodeId);
       setSnapshot(await api.getSnapshot());
       return "success";
     } catch (error) {
@@ -611,26 +609,28 @@ export function App() {
                     <span className="topbar-endpoint">{snapshot.connection.endpoint}</span>
                   )}
                 </div>
-                <form
-                  className="header-search"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    if (searchQuery.trim() && !working) void search();
-                  }}
-                >
-                  <NavIcon name="search" />
-                  <input
-                    aria-label="Search Address Space from header"
-                    placeholder="Search Address Space..."
-                    value={searchQuery}
-                    maxLength={256}
-                    disabled={snapshot?.connection.state !== "connected" || controllerRole !== "controller"}
-                    onChange={(event) => setSearchQuery(event.target.value)}
-                    onFocus={() => {
-                      window.location.hash = "#search";
+                {workspaceLocation !== "#address-space" && (
+                  <form
+                    className="header-search"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (searchQuery.trim() && !working) void search();
                     }}
-                  />
-                </form>
+                  >
+                    <NavIcon name="search" />
+                    <input
+                      aria-label="Search Address Space from header"
+                      placeholder="Search Address Space..."
+                      value={searchQuery}
+                      maxLength={256}
+                      disabled={snapshot?.connection.state !== "connected" || controllerRole !== "controller"}
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                      onFocus={() => {
+                        window.location.hash = "#search";
+                      }}
+                    />
+                  </form>
+                )}
                 <div className="topbar-actions">
                   {snapshot?.connection.state === "connected" && controllerRole === "controller" ? (
                     <button type="button" className="secondary" disabled={working} onClick={() => void disconnect()}>
@@ -724,9 +724,7 @@ export function App() {
                 resynchronizing={resynchronizing}
                 working={working}
                 message={message}
-                browseNodeId={browseNodeId}
                 searchQuery={searchQuery}
-                onBrowseNodeId={setBrowseNodeId}
                 onSearchQuery={setSearchQuery}
                 onBrowse={browse}
                 onSearch={() => void search()}

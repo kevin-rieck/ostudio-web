@@ -91,9 +91,7 @@ describe("ServerExplorer search", () => {
           }}
           resynchronizing={false}
           working={false}
-          browseNodeId="i=84"
           searchQuery=""
-          onBrowseNodeId={() => undefined}
           onSearchQuery={() => undefined}
           onBrowse={async () => "success"}
           onSearch={() => undefined}
@@ -128,5 +126,45 @@ describe("ServerExplorer search", () => {
     expect(shared).toContain("display exact");
     expect(shared).not.toContain("Add to Watchlist");
     expect(shared).not.toContain("No results to display.");
+  });
+});
+
+describe("ServerExplorer Address Space", () => {
+  it("offers the root without exposing retained search results", () => {
+    const renderTree = (observer: boolean) =>
+      renderToStaticMarkup(
+        <ServerExplorer
+          snapshot={{
+            ...snapshot,
+            connection: { state: "connected" },
+            controller: { role: observer ? "observer" : "controller", controllerGeneration: 1 },
+            search: {
+              results: [{ nodeId: "i=85", displayName: "Objects", score: 0, match: "display-exact" }],
+              coverage: "incomplete",
+              requests: 1,
+              budget: 10,
+            },
+          }}
+          resynchronizing={false}
+          working={false}
+          searchQuery="Objects"
+          onSearchQuery={() => undefined}
+          onBrowse={async () => "success"}
+          onSearch={() => undefined}
+          onInspect={() => undefined}
+          onAdd={() => undefined}
+          onRemove={() => undefined}
+          onControl={() => undefined}
+          onCopyError={() => undefined}
+        />,
+      );
+    const controller = renderTree(false);
+    expect(controller).toContain('aria-label="Expand Root (i=84)" aria-expanded="false"');
+    expect(controller).not.toContain("<input");
+    expect(controller).not.toContain("Search results");
+    expect(controller).not.toContain("result(s); coverage");
+    const observer = renderTree(true);
+    expect(observer).toContain('aria-label="Expand Root (i=84)" aria-expanded="false" disabled=""');
+    expect(observer).toContain("Address Space nodes will appear when the Controller browses.");
   });
 });
