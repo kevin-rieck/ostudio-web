@@ -22,19 +22,18 @@ const snapshot: Snapshot = {
       liveValue: { displayValue: "42", status: "Good", stale: false, outOfRange: true },
     },
   },
-  trends: { [nodeId]: [{ timestamp: "2026-01-01T00:00:00Z", displayValue: "42", status: "Good" }] },
+  trends: { [nodeId]: [{ timestamp: "trend-observed-time", displayValue: "42", status: "Good" }] },
 };
 
-function render(resynchronizing: boolean, controllerRole: "observer" | "controller" = "observer") {
+function render(resynchronizing: boolean, controllerRole: "observer" | "controller" = "observer", current = snapshot) {
   return renderToStaticMarkup(
     <VariableObservation
-      snapshot={snapshot}
+      snapshot={current}
       selectedNodeId={nodeId}
-      selectedNode={snapshot.nodes[0]}
+      selectedNode={current.nodes[0]}
       resynchronizing={resynchronizing}
       controllerRole={controllerRole}
       working={false}
-      onSelect={() => undefined}
       onAddToWatchlist={() => undefined}
       onRemoveFromWatchlist={() => undefined}
     />,
@@ -42,7 +41,7 @@ function render(resynchronizing: boolean, controllerRole: "observer" | "controll
 }
 
 describe("VariableObservation", () => {
-  it("shows metadata, out-of-range Live Value and Session Trend without observer mutation controls", () => {
+  it("shows inspection metadata and a Session Trend link without embedding history or the Watchlist", () => {
     const html = render(false);
     expect(html).toContain(`<p class="inspection-node-id"><span>Node identifier</span> ${nodeId}</p>`);
     expect(html).toContain("<dt>Live Value</dt><dd>42</dd>");
@@ -51,72 +50,46 @@ describe("VariableObservation", () => {
     expect(html).toContain('aria-labelledby="inspection-metadata-heading"');
     expect(html).toContain('aria-labelledby="inspection-timestamps-heading"');
     expect(html).toContain("Out of range");
-    expect(html).toContain("Session Trend");
-    expect(html).toContain("Temperature: 42");
-    expect(html).toContain("Current");
-    expect(html).not.toContain("Stale Value");
-    expect(html).not.toContain("Remove");
+    expect(html).toContain('<a href="#session-trend">Open Session Trend</a>');
+    expect(html).not.toContain("trend-observed-time");
+    expect(html).not.toContain("Watchlist");
+    expect(html).toContain("<dt>Value freshness</dt><dd>Current</dd>");
   });
 
-  it("marks the inspection and Watchlist stale while resynchronizing", () => {
+  it("marks the inspection stale while resynchronizing and keeps the selected Watchlist action", () => {
     const html = render(true, "controller");
-    expect(html).toContain("Temperature: 42 · Stale Value");
-    expect(html).toContain("Remove");
+    expect(html).toContain("<dt>Value freshness</dt><dd>Stale Value</dd>");
+    expect(html).toContain("Remove from Watchlist");
   });
 
-  it("marks retained inspection and Watchlist values stale when the inspection is stale", () => {
-    const inspection = snapshot.inspections[nodeId]!;
-    const html = renderToStaticMarkup(
-      <VariableObservation
-        snapshot={{ ...snapshot, inspections: { [nodeId]: { ...inspection, stale: true } } }}
-        selectedNodeId={nodeId}
-        selectedNode={snapshot.nodes[0]}
-        resynchronizing={false}
-        controllerRole="observer"
-        working={false}
-        onSelect={() => undefined}
-        onAddToWatchlist={() => undefined}
-        onRemoveFromWatchlist={() => undefined}
-      />,
-    );
+  it("retains the inspection and trend link while disconnected without enabling Watchlist mutations", () => {
+    const html = render(false, "controller", { ...snapshot, connection: { state: "disconnected" } });
+    expect(html).toContain("<dt>Live Value</dt><dd>42</dd>");
     expect(html).toContain("<dt>Value freshness</dt><dd>Stale Value</dd>");
-    expect(html).toContain("Temperature: 42 · Stale Value");
+    expect(html).toContain('<a href="#session-trend">Open Session Trend</a>');
+    expect(html).toContain('disabled="">Remove from Watchlist</button>');
+  });
+
+  it("marks retained inspection values stale when the inspection is stale", () => {
+    const inspection = snapshot.inspections[nodeId]!;
+    const html = render(false, "observer", { ...snapshot, inspections: { [nodeId]: { ...inspection, stale: true } } });
+    expect(html).toContain("<dt>Value freshness</dt><dd>Stale Value</dd>");
     expect(html).not.toContain("Current");
   });
 
   it("does not report freshness as current when no Live Value is available", () => {
-    const html = renderToStaticMarkup(
-      <VariableObservation
-        snapshot={{ ...snapshot, inspections: {}, trends: {} }}
-        selectedNodeId={nodeId}
-        selectedNode={snapshot.nodes[0]}
-        resynchronizing={false}
-        controllerRole="observer"
-        working={false}
-        onSelect={() => undefined}
-        onAddToWatchlist={() => undefined}
-        onRemoveFromWatchlist={() => undefined}
-      />,
-    );
+    const html = render(false, "observer", { ...snapshot, inspections: {}, trends: {} });
     expect(html).toContain("No Live Value");
-    expect(html).toContain("Freshness unavailable");
+    expect(html).toContain("<dt>Value freshness</dt><dd>Unavailable</dd>");
     expect(html).not.toContain("Current");
+    expect(html).not.toContain("No Session Trend points yet");
   });
   it("does not infer an in-range state from metadata without a Live Value", () => {
     const inspection = snapshot.inspections[nodeId]!;
-    const html = renderToStaticMarkup(
-      <VariableObservation
-        snapshot={{ ...snapshot, inspections: { [nodeId]: { ...inspection, liveValue: undefined } } }}
-        selectedNodeId={nodeId}
-        selectedNode={snapshot.nodes[0]}
-        resynchronizing={false}
-        controllerRole="observer"
-        working={false}
-        onSelect={() => undefined}
-        onAddToWatchlist={() => undefined}
-        onRemoveFromWatchlist={() => undefined}
-      />,
-    );
+    const html = render(false, "observer", {
+      ...snapshot,
+      inspections: { [nodeId]: { ...inspection, liveValue: undefined } },
+    });
     expect(html).toContain("<dt>Out-of-range state</dt><dd>Unavailable</dd>");
     expect(html).not.toContain("Within range");
   });

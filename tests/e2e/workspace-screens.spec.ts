@@ -135,9 +135,7 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     await expect(page.getByText("23", { exact: true })).toBeVisible();
     await expect(page.getByText(`Browsing ${objectsNodeId} · Good`, { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Add to Watchlist" }).click();
-    await expect(
-      page.getByRole("region", { name: "Watchlist" }).getByRole("button", { name: /WorkspaceTemperature.*23/ }),
-    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Remove from Watchlist", exact: true })).toBeEnabled();
     await page.getByRole("link", { name: "Search", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Address Space Search" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Browse", exact: true })).toHaveCount(0);

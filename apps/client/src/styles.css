@@ -261,25 +261,16 @@ dd {
   flex-direction: column;
   gap: 1.25rem;
 }
-.watchlist-card {
-  order: 0;
-}
-.trend-card,
-.inspection-card {
-  order: 1;
-}
 .reconnect-credentials {
   display: grid;
   gap: 0.75rem;
 }
-.saved-list,
-.watchlist-items {
+.saved-list {
   list-style: none;
   padding: 0;
   margin-bottom: 0;
 }
-.saved-list li,
-.watchlist-items li {
+.saved-list li {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -288,29 +279,12 @@ dd {
   padding: 0.85rem 0;
   overflow-wrap: anywhere;
 }
-.saved-list li:last-child,
-.watchlist-items li:last-child {
+.saved-list li:last-child {
   padding-bottom: 0;
 }
-.compact button,
-.watchlist-items button {
+.compact button {
   font-size: 0.8rem;
   padding: 0.45rem 0.6rem;
-}
-.watchlist-items li > button:first-child {
-  color: var(--accent);
-  background: transparent;
-  border: 0;
-  padding-left: 0;
-  text-align: left;
-}
-.watchlist-items li > button:first-child:hover:not(:disabled) {
-  background: var(--selected);
-}
-.watchlist-meta {
-  color: var(--muted);
-  font-size: 0.8rem;
-  overflow-wrap: anywhere;
 }
 .review-badge {
   color: #f7bb62;
@@ -321,13 +295,11 @@ dd {
   gap: 1.25rem;
   margin-top: 1.25rem;
 }
-.address-space-area ul,
-.inspection-card ol {
+.address-space-area ul {
   padding-left: 1.3rem;
   overflow-wrap: anywhere;
 }
-.address-space-area li,
-.inspection-card li {
+.address-space-area li {
   margin: 0.5rem 0;
 }
 .inspection-card dl {
@@ -557,12 +529,6 @@ dd {
 .node-choice strong,
 .node-choice > span.endpoint {
   display: block;
-}
-.screen-observation .inspection-card {
-  order: 0;
-}
-.screen-observation .watchlist-card {
-  order: 1;
 }
 .inspection-name {
   font-size: 1.35rem;

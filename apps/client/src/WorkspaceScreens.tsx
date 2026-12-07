@@ -363,7 +363,7 @@ interface ExplorerProps {
 }
 
 export function ServerExplorer(props: ExplorerProps) {
-  const { snapshot, working } = props;
+  const { snapshot, selectedNodeId, working } = props;
   const [history, setHistory] = useState<string[]>([]);
   const [treeRoot, setTreeRoot] = useState(snapshot?.browsed?.nodeId);
   const [branches, setBranches] = useState<Record<string, NonNullable<Snapshot["browsed"]>>>({});
@@ -513,15 +513,14 @@ export function ServerExplorer(props: ExplorerProps) {
             <p>Connect to an OPC UA Server to browse the Address Space. Retained Live Values may be stale.</p>
             <a href="#saved-connections">Open Connection Manager</a>
           </section>
-          {(props.selectedNodeId || snapshot.watchlist.length > 0) && (
+          {selectedNodeId && (
             <VariableObservation
               snapshot={snapshot}
-              selectedNodeId={props.selectedNodeId}
+              selectedNodeId={selectedNodeId}
               selectedNode={props.selectedNode}
               resynchronizing={true}
               controllerRole={snapshot.controller.role}
               working={working}
-              onSelect={props.onInspect}
               onAddToWatchlist={props.onAdd}
               onRemoveFromWatchlist={props.onRemove}
             />
@@ -692,7 +691,23 @@ export function ServerExplorer(props: ExplorerProps) {
             )}
           </section>
           <div className="screen-observation">
-            {!props.selectedNodeId && (
+            {selectedNodeId ? (
+              <VariableObservation
+                snapshot={snapshot}
+                selectedNodeId={selectedNodeId}
+                selectedNode={props.selectedNode}
+                resynchronizing={props.resynchronizing}
+                controllerRole={snapshot.controller.role}
+                working={working}
+                onAddToWatchlist={props.onAdd}
+                onRemoveFromWatchlist={props.onRemove}
+                onRefresh={() => props.onInspect(selectedNodeId)}
+                onCopy={() => {
+                  if (!navigator.clipboard) props.onCopyError();
+                  else void navigator.clipboard.writeText(selectedNodeId).catch(props.onCopyError);
+                }}
+              />
+            ) : (
               <section className="card inspection-empty">
                 <div className="inspection-header">
                   <div>
@@ -703,22 +718,6 @@ export function ServerExplorer(props: ExplorerProps) {
                 <p>Select a Variable Node to inspect its Live Value and metadata.</p>
               </section>
             )}
-            <VariableObservation
-              snapshot={snapshot}
-              selectedNodeId={props.selectedNodeId}
-              selectedNode={props.selectedNode}
-              resynchronizing={props.resynchronizing}
-              controllerRole={snapshot.controller.role}
-              working={working}
-              onSelect={props.onInspect}
-              onAddToWatchlist={props.onAdd}
-              onRemoveFromWatchlist={props.onRemove}
-              onRefresh={() => props.onInspect(props.selectedNodeId!)}
-              onCopy={() => {
-                if (!navigator.clipboard) props.onCopyError();
-                else void navigator.clipboard.writeText(props.selectedNodeId!).catch(props.onCopyError);
-              }}
-            />
           </div>
         </div>
       )}
