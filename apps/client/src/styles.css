@@ -699,22 +699,6 @@ dd {
   font-family: ui-monospace, monospace;
   overflow-wrap: anywhere;
 }
-.header-search {
-  display: flex;
-  flex: 0 1 18rem;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0 0.6rem;
-  border: 1px solid var(--outline);
-  border-radius: 4px;
-  background: var(--field);
-  color: var(--muted);
-}
-.header-search input {
-  padding: 0.45rem 0;
-  border: 0;
-  background: transparent;
-}
 .topbar-actions {
   display: flex;
   flex-wrap: wrap;
@@ -764,11 +748,6 @@ dd {
 .manager-primary .screen-list h2 {
   font-size: 20px;
 }
-@media (max-width: 1000px) {
-  .header-search {
-    display: none;
-  }
-}
 @media (max-width: 800px) {
   .workspace {
     grid-template-columns: 1fr;
@@ -797,13 +776,13 @@ dd {
   }
 }
 
-/* Address Space and Search share the desktop's tree/results and inspection panes. */
 .explorer-columns {
   grid-template-columns: minmax(0, 360px) minmax(0, 1fr);
   align-items: start;
 }
 .explorer-columns.search-columns {
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 64rem;
 }
 .explorer-panel-heading {
   border-bottom: 1px solid var(--outline);
@@ -983,8 +962,7 @@ dd {
   color: var(--muted);
 }
 @media (max-width: 800px) {
-  .explorer-columns,
-  .explorer-columns.search-columns {
+  .explorer-columns {
     grid-template-columns: minmax(0, 1fr);
   }
 }

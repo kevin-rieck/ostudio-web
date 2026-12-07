@@ -609,28 +609,6 @@ export function App() {
                     <span className="topbar-endpoint">{snapshot.connection.endpoint}</span>
                   )}
                 </div>
-                {workspaceLocation !== "#address-space" && (
-                  <form
-                    className="header-search"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      if (searchQuery.trim() && !working) void search();
-                    }}
-                  >
-                    <NavIcon name="search" />
-                    <input
-                      aria-label="Search Address Space from header"
-                      placeholder="Search Address Space..."
-                      value={searchQuery}
-                      maxLength={256}
-                      disabled={snapshot?.connection.state !== "connected" || controllerRole !== "controller"}
-                      onChange={(event) => setSearchQuery(event.target.value)}
-                      onFocus={() => {
-                        window.location.hash = "#search";
-                      }}
-                    />
-                  </form>
-                )}
                 <div className="topbar-actions">
                   {snapshot?.connection.state === "connected" && controllerRole === "controller" ? (
                     <button type="button" className="secondary" disabled={working} onClick={() => void disconnect()}>

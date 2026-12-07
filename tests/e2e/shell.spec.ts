@@ -78,12 +78,15 @@ test("controller connects, browses and searches; observer follows and cannot ope
       await expect(other.getByRole("button", { name: "Discover advertised endpoints" })).toHaveCount(0);
       await expect(other.getByRole("button", { name: "Objects · Object", exact: true })).toBeVisible();
       await page.getByRole("link", { name: "Search", exact: true }).click();
+      await other.getByRole("link", { name: "Search", exact: true }).click();
       await page.getByLabel("Address Space Search").fill("Objects");
       await page.getByRole("button", { name: "Search", exact: true }).click();
       await expect(page.getByText(/[1-9]\d* result\(s\); coverage/)).toBeVisible();
-      await expect(page.getByRole("button", { name: /Objects · Object/ }).first()).toBeVisible();
+      const object = { name: "Objects · Object", exact: true };
+      await expect(other.getByRole("button", object)).toBeDisabled();
+      await expect(other.getByLabel("Address Space Search")).toHaveCount(0);
       await page.waitForTimeout(1100);
-      await page.getByRole("button", { name: "Objects · Object", exact: true }).first().click();
+      await page.getByRole("button", object).click();
       await expect(page).toHaveURL(/#address-space$/);
       await expect(page.getByText(/Browsing (?:ns=0;)?i=85/)).toBeVisible();
       await expect(page.getByRole("textbox")).toHaveCount(0);

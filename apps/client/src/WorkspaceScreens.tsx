@@ -513,7 +513,7 @@ export function ServerExplorer(props: ExplorerProps) {
             <p>Connect to an OPC UA Server to browse the Address Space. Retained Live Values may be stale.</p>
             <a href="#saved-connections">Open Connection Manager</a>
           </section>
-          {selectedNodeId && (
+          {!props.searchOnly && selectedNodeId && (
             <VariableObservation
               snapshot={snapshot}
               selectedNodeId={selectedNodeId}
@@ -537,7 +537,7 @@ export function ServerExplorer(props: ExplorerProps) {
                 <>
                   <p className="eyebrow">Search</p>
                   <h1>Address Space Search</h1>
-                  <p>Search Alias Names and Address Space metadata.</p>
+                  <p>Search Alias Names and node metadata. Select a Variable Node to inspect it in Address Space.</p>
                   {searchForm}
                 </>
               ) : (
@@ -641,8 +641,8 @@ export function ServerExplorer(props: ExplorerProps) {
                                 snapshot.browsed ? [...history, snapshot.browsed.nodeId] : history,
                                 true,
                               );
-                              window.location.hash = "#address-space";
                             }
+                            window.location.hash = "#address-space";
                           }}
                         >
                           <span className="result-icon" aria-hidden="true">
@@ -690,35 +690,37 @@ export function ServerExplorer(props: ExplorerProps) {
               </>
             )}
           </section>
-          <div className="screen-observation">
-            {selectedNodeId ? (
-              <VariableObservation
-                snapshot={snapshot}
-                selectedNodeId={selectedNodeId}
-                selectedNode={props.selectedNode}
-                resynchronizing={props.resynchronizing}
-                controllerRole={snapshot.controller.role}
-                working={working}
-                onAddToWatchlist={props.onAdd}
-                onRemoveFromWatchlist={props.onRemove}
-                onRefresh={() => props.onInspect(selectedNodeId)}
-                onCopy={() => {
-                  if (!navigator.clipboard) props.onCopyError();
-                  else void navigator.clipboard.writeText(selectedNodeId).catch(props.onCopyError);
-                }}
-              />
-            ) : (
-              <section className="card inspection-empty">
-                <div className="inspection-header">
-                  <div>
-                    <h2>Variable Node Inspection</h2>
-                    <p className="inspection-name">No node selected</p>
+          {!props.searchOnly && (
+            <div className="screen-observation">
+              {selectedNodeId ? (
+                <VariableObservation
+                  snapshot={snapshot}
+                  selectedNodeId={selectedNodeId}
+                  selectedNode={props.selectedNode}
+                  resynchronizing={props.resynchronizing}
+                  controllerRole={snapshot.controller.role}
+                  working={working}
+                  onAddToWatchlist={props.onAdd}
+                  onRemoveFromWatchlist={props.onRemove}
+                  onRefresh={() => props.onInspect(selectedNodeId)}
+                  onCopy={() => {
+                    if (!navigator.clipboard) props.onCopyError();
+                    else void navigator.clipboard.writeText(selectedNodeId).catch(props.onCopyError);
+                  }}
+                />
+              ) : (
+                <section className="card inspection-empty">
+                  <div className="inspection-header">
+                    <div>
+                      <h2>Variable Node Inspection</h2>
+                      <p className="inspection-name">No node selected</p>
+                    </div>
                   </div>
-                </div>
-                <p>Select a Variable Node to inspect its Live Value and metadata.</p>
-              </section>
-            )}
-          </div>
+                  <p>Select a Variable Node to inspect its Live Value and metadata.</p>
+                </section>
+              )}
+            </div>
+          )}
         </div>
       )}
     </main>

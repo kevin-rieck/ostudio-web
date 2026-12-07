@@ -77,16 +77,20 @@ describe("ConnectionManager recovery", () => {
 });
 
 describe("ServerExplorer search", () => {
-  it("shows a truthful empty state and shared observer results", () => {
-    const renderSearch = (results: NonNullable<Snapshot["search"]>["results"]) =>
+  it("shows shared observer results without an inspection panel", () => {
+    const renderSearch = (
+      results: NonNullable<Snapshot["search"]>["results"],
+      selectedNodeId?: string,
+      state: Snapshot["connection"]["state"] = "connected",
+    ) =>
       renderToStaticMarkup(
         <ServerExplorer
           searchOnly
-          selectedNodeId="ns=1;s=level"
+          selectedNodeId={selectedNodeId}
           snapshot={{
             ...snapshot,
             controller: { role: "observer", controllerGeneration: 1 },
-            connection: { state: "connected" },
+            connection: { state },
             search: { results, coverage: "incomplete", requests: 1, budget: 10 },
           }}
           resynchronizing={false}
@@ -105,20 +109,26 @@ describe("ServerExplorer search", () => {
     const empty = renderSearch([]);
     expect(empty).not.toContain("No matches returned.");
     expect(empty).toContain("No results to display.");
-    const shared = renderSearch([
-      { nodeId: "ns=1;s=level", displayName: "Level", nodeClass: "Variable", score: 0, match: "display-exact" },
-      {
-        nodeId: "ns=1;s=pump",
-        displayName: "Pump",
-        nodeClass: "Object",
-        score: 0,
-        match: "display-exact",
-        explicitBrowse: true,
-      },
-    ]);
-    expect(shared).toContain("Level");
+    expect(empty).not.toContain("Variable Node Inspection");
+    const shared = renderSearch(
+      [
+        { nodeId: "ns=1;s=level", displayName: "Level", nodeClass: "Variable", score: 0, match: "display-exact" },
+        {
+          nodeId: "ns=1;s=pump",
+          displayName: "Pump",
+          nodeClass: "Object",
+          score: 0,
+          match: "display-exact",
+          explicitBrowse: true,
+        },
+        { nodeId: "ns=1;s=start", displayName: "Start", nodeClass: "Method", score: 0, match: "display-exact" },
+      ],
+      "ns=1;s=level",
+    );
     expect(shared).toContain('class="search-result selected"');
-    expect(shared).toContain('aria-pressed="true"');
+    expect(shared).toContain('aria-label="Level · Variable" aria-pressed="true">');
+    expect(shared).toContain('aria-label="Pump · Object" disabled="">');
+    expect(shared).toContain('aria-label="Start · Method" disabled="">');
     expect(shared).toContain('data-source="metadata">Search metadata');
     expect(shared).toContain('data-source="browsed">Browsed');
     expect(shared).toContain('class="search-result-select"');
@@ -126,6 +136,8 @@ describe("ServerExplorer search", () => {
     expect(shared).toContain("display exact");
     expect(shared).not.toContain("Add to Watchlist");
     expect(shared).not.toContain("No results to display.");
+    expect(shared).not.toContain("Variable Node Inspection");
+    expect(renderSearch([], "ns=1;s=level", "lost")).not.toContain("Variable Node Inspection");
   });
 });
 

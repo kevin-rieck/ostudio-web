@@ -139,14 +139,19 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     await page.getByRole("link", { name: "Search", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Address Space Search" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Browse", exact: true })).toHaveCount(0);
-    await page.getByLabel("Address Space Search").fill("WorkspaceTemperature");
-    await page.getByLabel("Address Space Search").press("Enter");
+    await expect(page.getByRole("heading", { name: "Variable Node Inspection" })).toHaveCount(0);
+    const searchInput = page.getByRole("textbox", { name: /Address Space/ });
+    await expect(searchInput).toHaveCount(1);
+    const browseRequestsBeforeSearch = browseRequests;
+    await searchInput.fill("WorkspaceTemperature");
+    await searchInput.press("Enter");
     await expect(page.getByText(/coverage (complete|incomplete)/)).toBeVisible();
     const searchResult = page
       .getByRole("heading", { name: "Search results" })
       .locator("..")
       .getByRole("button", { name: "WorkspaceTemperature · Variable" });
     await expect(searchResult).toBeVisible();
+    await expect(searchResult).toHaveAttribute("aria-pressed", "true");
     await expect(searchResult.locator("..").getByText("BrowseName")).toBeVisible();
     await expect(searchResult.locator("..").getByText("In Watchlist")).toBeDisabled();
     const inspectionResponse = page.waitForResponse((response) => {
@@ -157,9 +162,10 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
         request.postDataJSON().nodeId === "ns=1;s=WorkspaceTemperature"
       );
     });
-    await searchResult.click();
+    await searchResult.press("Enter");
+    await expect(page).toHaveURL(/#address-space$/);
     expect((await inspectionResponse).status()).toBe(200);
-    await page.getByRole("link", { name: "Address Space", exact: true }).click();
+    expect(browseRequests).toBe(browseRequestsBeforeSearch);
     await expect(page.getByRole("button", { name: "Collapse Objects" })).toHaveAttribute("aria-expanded", "true");
     await expect(page.getByRole("textbox")).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Search results" })).toHaveCount(0);
@@ -173,15 +179,6 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     await expect(page.getByText("Browsing i=84 · Good", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Objects · Object" })).toBeVisible();
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await page.getByRole("link", { name: "Connection Manager" }).click();
-    const headerSearch = page.getByLabel("Search Address Space from header");
-    await headerSearch.fill("WorkspaceTemperature");
-    await headerSearch.press("Enter");
-    await expect(page.getByRole("heading", { name: "Address Space Search" })).toBeVisible();
-    await expect(page.getByText(/result\(s\); coverage/)).toBeVisible();
-    await page.getByRole("link", { name: "Address Space" }).click();
-    await expect(page.getByRole("textbox")).toHaveCount(0);
-    await expect(page.getByRole("heading", { name: "Search results" })).toHaveCount(0);
     const treePanel = page.getByRole("region", { name: "Address Space tree" });
     const inspection = page.getByRole("region", { name: "Variable Node Inspection" });
     const treeBox = (await treePanel.boundingBox())!;
@@ -198,7 +195,10 @@ test("Connection Manager and Server Explorer use the running server", async ({ p
     const searchPanel = page.getByRole("region", { name: "Search query and results" });
     const searchBox = (await searchPanel.boundingBox())!;
     expect(searchBox.width).toBeGreaterThan(treeBox.width);
-    expect((await inspection.boundingBox())!.y).toBeCloseTo(searchBox.y, 0);
+    await expect(inspection).toHaveCount(0);
+    await expect(searchInput).toHaveValue("WorkspaceTemperature");
+    await expect(searchResult).toBeVisible();
+    await expect(searchPanel.getByText(/result\(s\); coverage/)).toBeVisible();
     await expect(page.locator(".explorer-status [role=status]")).not.toContainText("Loading");
     await screenshot("search-desktop");
     await page.setViewportSize({ width: 390, height: 844 });
