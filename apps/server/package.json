@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@fastify/static": "^10.1.12",
+    "@fastify/static": "^11.0.0",
     "@ostudio/application": "*",
     "@ostudio/contracts": "*",
     "@ostudio/node-opcua-adapter": "*",
