@@ -172,7 +172,9 @@ describe("application facade", () => {
     now += 1_000;
     await application.browse({ nodeId: "i=85" });
     const result = await application.search("pressure");
-    expect(result.results).toMatchObject([{ nodeId: "ns=2;s=explicit", explicitBrowse: true, distance: 1 }]);
+    expect(result.results).toMatchObject([
+      { nodeId: "ns=2;s=explicit", nodeClass: "Variable", explicitBrowse: true, distance: 1 },
+    ]);
     expect(result.requests).toBe(2);
     now += 1_000;
     await expect(application.browse({ nodeId: "i=85" })).resolves.toMatchObject({
@@ -181,6 +183,46 @@ describe("application facade", () => {
     });
     expect(application.snapshot().search.coverage).toBe("incomplete");
     expect(browseCalls).toBe(2);
+  });
+
+  it("retains shallow-browsed node classes when merging search candidates", async () => {
+    const opcua = client();
+    opcua.connect = async () => ({
+      ...(await client().connect({ endpointUrl: "opc.tcp://plc:4840" })),
+      browse: async (request) => ({
+        nodeId: request.nodeId,
+        references: [
+          {
+            nodeId: "ns=2;s=temperature",
+            browseName: { namespaceIndex: 2, name: "Temperature" },
+            displayName: { text: "Temperature" },
+            nodeClass: "Variable",
+            isForward: true,
+          },
+        ],
+        status: { name: "Good", value: 0 },
+        requests: 1,
+        truncated: false,
+      }),
+    });
+    const application = createApplication({
+      clientFactory: () => opcua,
+      savedConnections: store,
+      clock: { now: () => new Date() },
+      config: { shallowBrowseRequestBudget: 1 },
+      events: { publish: () => undefined },
+    });
+    await application.connect({ endpointUrl: "opc.tcp://plc:4840" });
+    const first = await application.search("Temperature");
+    expect(first.results).toMatchObject([
+      { nodeId: "ns=2;s=temperature", nodeClass: "Variable", explicitBrowse: false },
+    ]);
+    const merged = await application.search("Temperature", [
+      { nodeId: "ns=2;s=temperature", displayName: "Temperature", nodeClass: undefined },
+    ]);
+    expect(merged.results).toMatchObject([
+      { nodeId: "ns=2;s=temperature", nodeClass: "Variable", explicitBrowse: true },
+    ]);
   });
 
   it("limits Address Space Search transport to 10,000 matches", async () => {
@@ -198,7 +240,7 @@ describe("application facade", () => {
     expect(result.coverage).toBe("incomplete");
   });
 
-  it("orders display exact matches separately and uses safe connection references", async () => {
+  it("orders display exact matches and strips secrets from the Saved Connection fixture", async () => {
     const saved: unknown[] = [];
     const application = createApplication({
       clientFactory: client,
@@ -222,17 +264,30 @@ describe("application facade", () => {
       ["z", "display-exact"],
       ["😀", "prefix"],
     ]);
-    await application.saveSavedConnection({
-      id: "1",
-      name: savedConnectionFixture.input.name,
-      endpoint: savedConnectionFixture.input.endpoint,
-      securityPolicy: savedConnectionFixture.input.securityPolicy,
-      securityMode: savedConnectionFixture.input.securityMode as "SignAndEncrypt",
-      username: savedConnectionFixture.input.username,
-      clientCertificateReference: "D:\\\\private.key",
-      serverCertificatePin: savedConnectionFixture.input.serverCertificatePin,
+    const input = { ...savedConnectionFixture.input, id: "1", securityMode: "SignAndEncrypt" as const };
+    await application.saveSavedConnection(input);
+    expect(saved).toEqual([{ ...savedConnectionFixture.stored, id: "1" }]);
+    for (const field of savedConnectionFixture.strippedFields) {
+      expect(input).toHaveProperty(field);
+      expect(saved[0]).not.toHaveProperty(field);
+    }
+  });
+
+  it("rejects a path as a mounted credential reference", async () => {
+    const application = createApplication({
+      clientFactory: client,
+      savedConnections: store,
+      clock: { now: () => new Date() },
+      events: { publish: () => undefined },
     });
-    expect(saved[0]).not.toHaveProperty("clientCertificateReference");
+    await expect(
+      application.saveSavedConnection({
+        ...savedConnectionFixture.input,
+        id: "1",
+        securityMode: "SignAndEncrypt",
+        clientCertificateReference: "D:\\\\private.key",
+      }),
+    ).rejects.toThrow(/reference/i);
   });
 
   it("CRUD does not alter an active OPC UA session", async () => {
@@ -710,6 +765,7 @@ describe("application facade", () => {
     const reads: OpcUaReadRequest[][] = [];
     const browses: string[] = [];
     const delays: number[] = [];
+    const publishedBrowseIds: (string | undefined)[] = [];
     const opcua = client();
     const connect = opcua.connect;
     opcua.connect = async (request) => ({
@@ -786,13 +842,17 @@ describe("application facade", () => {
         },
         clearTimeout: () => undefined,
       },
-      events: { publish: () => undefined },
+      events: { publish: (event) => publishedBrowseIds.push(event.snapshot.browsed?.nodeId) },
     });
     await application.connect({ endpointUrl: "opc.tcp://plc:4840" });
     await application.browse({ nodeId: "parent" });
+    publishedBrowseIds.length = 0;
     const inspection = await application.inspectVariable("level");
     expect(delays).toEqual([1_000]);
     expect(browses).toEqual(["parent", "level"]);
+    expect(application.snapshot().browsed).toMatchObject({ nodeId: "parent", references: [{ nodeId: "level" }] });
+    expect(publishedBrowseIds.length).toBeGreaterThan(0);
+    expect(publishedBrowseIds.every((nodeId) => nodeId === "parent")).toBe(true);
     expect(reads.map((items) => items.map((item) => [item.nodeId, item.attributeId ?? 13]))).toEqual([
       [
         ["level", 2],
@@ -836,6 +896,66 @@ describe("application facade", () => {
     browseFailure = true;
     await expect(application.inspectVariable("level")).rejects.toThrow("browse failed");
     expect(delays).toEqual([1_000]);
+  });
+
+  it("resolves Variable Node Inspection names from an earlier browse without Address Space Search", async () => {
+    let now = Date.parse("2026-01-01T00:00:00.000Z");
+    const opcua = client();
+    const connect = opcua.connect;
+    opcua.connect = async (request) => {
+      const session = await connect(request);
+      return {
+        ...session,
+        browse: async ({ nodeId }) => ({
+          ...(await session.browse({ nodeId })),
+          nodeId,
+          references:
+            nodeId === "parent-a"
+              ? [
+                  {
+                    nodeId: "level",
+                    browseName: { namespaceIndex: 2, name: "level" },
+                    displayName: { text: "Tank level" },
+                    nodeClass: "Variable",
+                    isForward: true,
+                  },
+                ]
+              : [],
+        }),
+        read: (async (request: OpcUaReadRequest | OpcUaReadRequest[]) => {
+          if (!Array.isArray(request)) return session.read(request);
+          return (await session.read(request)).map((item) =>
+            item.attributeId === 2
+              ? {
+                  ...item,
+                  dataValue: {
+                    ...item.dataValue,
+                    value: { dataType: "Int32", arrayType: "Scalar", value: 2 } as const,
+                  },
+                }
+              : item,
+          );
+        }) as OpcUaSession["read"],
+      };
+    };
+    const application = createApplication({
+      clientFactory: () => opcua,
+      savedConnections: store,
+      clock: { now: () => new Date(now) },
+      events: { publish: () => undefined },
+    });
+    await application.connect({ endpointUrl: "opc.tcp://plc:4840" });
+    await application.browse({ nodeId: "parent-a" });
+    now += 1_000;
+    await application.browse({ nodeId: "parent-b" });
+    now += 1_000;
+
+    expect(application.snapshot().search.results).toEqual([]);
+    expect((await application.inspectVariable("level")).metadata).toMatchObject({
+      browseName: { name: "level" },
+      displayName: { text: "Tank level" },
+    });
+    expect(application.snapshot().browsed?.nodeId).toBe("parent-b");
   });
 
   it("does not retry inspection browsing on a replacement session", async () => {
@@ -1398,7 +1518,7 @@ describe("application facade", () => {
     expect(reads).not.toContain("rogue");
     expect(reads).not.toContain("inverse");
     expect(reads).not.toContain("instance-rogue");
-    expect(application.snapshot().browsed?.nodeId).toBe("node");
+    expect(application.snapshot().browsed).toBeUndefined();
     if (mode === "budget" || mode === "bad-type-status" || mode.startsWith("invalid-"))
       expect(requests).toHaveLength(1);
     else {
@@ -1659,6 +1779,36 @@ describe("application facade", () => {
     expect(unsubscribeCalls).toBe(1);
     expect(application.snapshot().watchlist).toEqual([]);
     expect(application.getTrend("ns=2;s=level")).toHaveLength(500);
+  });
+
+  it("rejects a connection lost before the session handoff completes", async () => {
+    let lost = (): void => undefined;
+    let disconnects = 0;
+    const opcua = client();
+    opcua.onConnectionLost = (listener) => {
+      lost = () => listener({ code: "connection_lost", message: "lost" });
+      return () => undefined;
+    };
+    const connect = opcua.connect;
+    opcua.connect = async (request) => {
+      const result = await connect(request);
+      lost();
+      return result;
+    };
+    opcua.disconnect = async () => {
+      disconnects += 1;
+    };
+    const application = createApplication({
+      clientFactory: () => opcua,
+      savedConnections: store,
+      clock: { now: () => new Date() },
+      events: { publish: () => undefined },
+    });
+    await expect(application.connect({ endpointUrl: "opc.tcp://plc:4840" })).rejects.toMatchObject({
+      code: "connection_required",
+    });
+    expect(application.snapshot()).toMatchObject({ connection: { state: "disconnected" }, safety: { readOnly: true } });
+    expect(disconnects).toBe(1);
   });
 
   it("marks an inspected value stale after loss and reports range violations", async () => {

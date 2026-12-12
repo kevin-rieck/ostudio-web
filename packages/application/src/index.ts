@@ -230,6 +230,8 @@ export interface OpcUaConnectRequest {
   securityMode?: "None" | "Sign" | "SignAndEncrypt";
   securityPolicyUri?: string;
   serverCertificateFingerprint?: string;
+  clientCertificateReference?: string;
+  clientKeyReference?: string;
   userIdentity?: { type: "anonymous" } | { type: "username"; username: string; password: string };
 }
 
@@ -243,8 +245,6 @@ export interface OpcUaClient {
 export interface OpcUaClientOptions {
   applicationName: string;
   applicationUri: string;
-  certificateFile?: string;
-  privateKeyFile?: string;
   defaultTransactionTimeout?: number;
   discoveryTimeout?: number;
   connectTimeout?: number;
@@ -277,6 +277,7 @@ export interface SavedConnection {
   securityMode: "None" | "Sign" | "SignAndEncrypt";
   username?: string;
   clientCertificateReference?: string;
+  clientKeyReference?: string;
   serverCertificatePin?: string;
   certificateReviewRequired?: boolean;
 }
@@ -539,13 +540,13 @@ function safeEndpoint(endpoint: string): string {
 }
 
 function safeConnection(connection: SavedConnection, logger?: Logger): SavedConnection {
-  const certificateReference = connection.clientCertificateReference;
-  const safeReference =
-    certificateReference === undefined || /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(certificateReference)
-      ? certificateReference
-      : undefined;
-  if (certificateReference !== undefined && safeReference === undefined)
-    logger?.warn?.("Ignored invalid client certificate reference.", { code: "invalid_certificate_reference" });
+  const safeReference = (value: string | undefined, prefix: string): string | undefined => {
+    if (value === undefined || new RegExp(`^${prefix}-[0-9a-f]{64}$`).test(value)) return value;
+    logger?.warn?.("Rejected invalid mounted credential reference.", { code: "invalid_certificate_reference" });
+    throw new ApplicationError("invalid_request", "A mounted credential reference is invalid.");
+  };
+  const certificateReference = safeReference(connection.clientCertificateReference, "cert");
+  const keyReference = safeReference(connection.clientKeyReference, "key");
   return {
     id: connection.id,
     name: connection.name,
@@ -553,7 +554,8 @@ function safeConnection(connection: SavedConnection, logger?: Logger): SavedConn
     securityPolicy: connection.securityPolicy,
     securityMode: connection.securityMode,
     ...(connection.username === undefined ? {} : { username: connection.username }),
-    ...(safeReference === undefined ? {} : { clientCertificateReference: safeReference }),
+    ...(certificateReference === undefined ? {} : { clientCertificateReference: certificateReference }),
+    ...(keyReference === undefined ? {} : { clientKeyReference: keyReference }),
     ...(connection.serverCertificatePin === undefined ? {} : { serverCertificatePin: connection.serverCertificatePin }),
     ...(connection.certificateReviewRequired === true ? { certificateReviewRequired: true } : {}),
   };
@@ -601,6 +603,7 @@ function indexSearchCandidate(index: Map<string, SearchCandidate>, candidate: Se
   index.set(candidate.nodeId, {
     ...existing,
     ...candidate,
+    ...((candidate.nodeClass ?? existing?.nodeClass) ? { nodeClass: candidate.nodeClass ?? existing?.nodeClass } : {}),
     ...(existing?.explicitBrowse === true || candidate.explicitBrowse === true ? { explicitBrowse: true } : {}),
     ...(distances.length > 0 ? { distance: Math.min(...distances) } : {}),
   });
@@ -865,6 +868,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
     for (const reference of result.references) {
       indexSearchCandidate(indexed, {
         nodeId: reference.nodeId,
+        nodeClass: reference.nodeClass,
         browseName: reference.browseName.name,
         displayName: reference.displayName.text,
         explicitBrowse: false,
@@ -897,6 +901,52 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
     return result;
   };
 
+  const browse = (request: OpcUaBrowseRequest, showInExplorer: boolean): Promise<OpcUaBrowseResult> =>
+    serialized(async () => {
+      const currentSession = requireSession();
+      const generation = state.connection.connectionGeneration;
+      if (browseRequests >= config.shallowBrowseRequestBudget) {
+        update((current) => ({ ...current, search: { ...current.search, coverage: "incomplete" } }), "search-changed");
+        return state.browsed?.nodeId === request.nodeId
+          ? { ...state.browsed, truncated: true }
+          : {
+              nodeId: request.nodeId,
+              references: [],
+              status: { name: "Good", value: 0 },
+              requests: 0,
+              truncated: true,
+            };
+      }
+      const now = dependencies.clock.now().getTime();
+      if (lastShallowBrowseAt !== undefined && now - lastShallowBrowseAt < config.shallowBrowseIntervalMilliseconds)
+        throw new ApplicationError("browse_budget_exhausted", "Rate-Limited Browsing is available again shortly.");
+      browseRequests += 1;
+      lastShallowBrowseAt = now;
+      const result = await currentSession.browse({ ...request, maxRequests: 1 });
+      if (session !== currentSession || state.connection.connectionGeneration !== generation)
+        throw new ApplicationError("connection_required", "The OPC UA connection changed during browsing.");
+      update(
+        (current) => ({
+          ...current,
+          search: { ...current.search, requests: browseRequests, coverage: "incomplete" },
+        }),
+        "search-changed",
+      );
+      const distance = (shallowBrowseDistances.get(request.nodeId) ?? indexed.get(request.nodeId)?.distance ?? 0) + 1;
+      if (showInExplorer) update((current) => ({ ...current, browsed: result }), "search-changed");
+      for (const reference of result.references) {
+        indexSearchCandidate(indexed, {
+          nodeId: reference.nodeId,
+          nodeClass: reference.nodeClass,
+          browseName: reference.browseName.name,
+          displayName: reference.displayName.text,
+          explicitBrowse: true,
+          distance,
+        });
+      }
+      return result;
+    });
+
   const facade: ApplicationFacade = {
     snapshot: () => state,
     listSavedConnections: async () =>
@@ -923,13 +973,22 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
           }),
           "connection-changed",
         );
+        const generation = state.connection.connectionGeneration + 1;
+        let connectedSession: OpcUaSession | undefined;
+        let lostBeforeReady = false;
         try {
-          session = await client.connect(request);
-          resetSessionState(true);
-          const generation = state.connection.connectionGeneration + 1;
-          const connectedSession = session;
           unsubscribeConnectionLoss?.();
-          unsubscribeConnectionLoss = client.onConnectionLost(() => connectionLost(generation, connectedSession));
+          unsubscribeConnectionLoss = client.onConnectionLost(() => {
+            if (connectedSession) connectionLost(generation, connectedSession);
+            else lostBeforeReady = true;
+          });
+          connectedSession = await client.connect(request);
+          if (lostBeforeReady) {
+            await client.disconnect();
+            throw new ApplicationError("connection_required", "The OPC UA connection was lost during connection.");
+          }
+          session = connectedSession;
+          resetSessionState(true);
           update(
             (current) => ({
               ...current,
@@ -946,6 +1005,8 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
           );
           markSafety(true);
         } catch (error) {
+          unsubscribeConnectionLoss?.();
+          unsubscribeConnectionLoss = undefined;
           dependencies.logger?.error?.("OPC UA connection failed.", { code: "connection_failed" });
           update(
             (current) => ({
@@ -971,53 +1032,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
           throw new ApplicationError("connection_required", "An OPC UA connection is required.");
         if (state.safety.readOnly !== readOnly) markSafety(readOnly);
       }),
-    browse: (request) =>
-      serialized(async () => {
-        const currentSession = requireSession();
-        const generation = state.connection.connectionGeneration;
-        if (browseRequests >= config.shallowBrowseRequestBudget) {
-          update(
-            (current) => ({ ...current, search: { ...current.search, coverage: "incomplete" } }),
-            "search-changed",
-          );
-          return state.browsed?.nodeId === request.nodeId
-            ? { ...state.browsed, truncated: true }
-            : {
-                nodeId: request.nodeId,
-                references: [],
-                status: { name: "Good", value: 0 },
-                requests: 0,
-                truncated: true,
-              };
-        }
-        const now = dependencies.clock.now().getTime();
-        if (lastShallowBrowseAt !== undefined && now - lastShallowBrowseAt < config.shallowBrowseIntervalMilliseconds)
-          throw new ApplicationError("browse_budget_exhausted", "Rate-Limited Browsing is available again shortly.");
-        browseRequests += 1;
-        lastShallowBrowseAt = now;
-        const result = await currentSession.browse({ ...request, maxRequests: 1 });
-        if (session !== currentSession || state.connection.connectionGeneration !== generation)
-          throw new ApplicationError("connection_required", "The OPC UA connection changed during browsing.");
-        update(
-          (current) => ({
-            ...current,
-            search: { ...current.search, requests: browseRequests, coverage: "incomplete" },
-          }),
-          "search-changed",
-        );
-        const distance = (shallowBrowseDistances.get(request.nodeId) ?? indexed.get(request.nodeId)?.distance ?? 0) + 1;
-        update((current) => ({ ...current, browsed: result }), "search-changed");
-        for (const reference of result.references) {
-          indexSearchCandidate(indexed, {
-            nodeId: reference.nodeId,
-            browseName: reference.browseName.name,
-            displayName: reference.displayName.text,
-            explicitBrowse: true,
-            distance,
-          });
-        }
-        return result;
-      }),
+    browse: (request) => browse(request, true),
     read: async (request): Promise<OpcUaReadResult | OpcUaReadResult[]> => {
       const currentSession = requireSession();
       const generation = state.connection.connectionGeneration;
@@ -1104,16 +1119,16 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
         }
         const source = state;
         const reference = source.browsed?.references.find((candidate) => candidate.nodeId === nodeId);
-        const result = source.search.results.find((candidate) => candidate.nodeId === nodeId);
+        const names = source.search.results.find((candidate) => candidate.nodeId === nodeId) ?? indexed.get(nodeId);
         let browseResult;
         try {
-          browseResult = await facade.browse({ nodeId });
+          browseResult = await browse({ nodeId }, false);
         } catch (error) {
           if (!(error instanceof ApplicationError) || error.code !== "browse_budget_exhausted") throw error;
           await new Promise<void>((resolve) => timers.setTimeout(resolve, 1_000));
           if (!isCurrentSession(currentSession, generation))
             throw new ApplicationError("connection_required", "The OPC UA connection changed during inspection.");
-          browseResult = await facade.browse({ nodeId });
+          browseResult = await browse({ nodeId }, false);
         }
         if (!isCurrentSession(currentSession, generation))
           throw new ApplicationError("connection_required", "The OPC UA connection changed during inspection.");
@@ -1271,8 +1286,8 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
           arrayDimensions.every((dimension) => Number.isSafeInteger(dimension) && dimension >= 0)
             ? { arrayDimensions }
             : {}),
-          ...(!reference && result?.browseName ? { browseName: { namespaceIndex: 0, name: result.browseName } } : {}),
-          ...(!reference && result?.displayName ? { displayName: { text: result.displayName } } : {}),
+          ...(!reference && names?.browseName ? { browseName: { namespaceIndex: 0, name: names.browseName } } : {}),
+          ...(!reference && names?.displayName ? { displayName: { text: names.displayName } } : {}),
           ...(low !== undefined || high !== undefined
             ? { range: { ...(low !== undefined ? { low } : {}), ...(high !== undefined ? { high } : {}) } }
             : {}),
