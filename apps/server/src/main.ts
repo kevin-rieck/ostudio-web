@@ -24,7 +24,7 @@ function displayValue(value: unknown): string {
   }
 }
 
-function snapshotForTransport(source: ApplicationSnapshot): Snapshot {
+export function snapshotForTransport(source: ApplicationSnapshot): Snapshot {
   const nodeMap = new Map<string, AddressSpaceNode>();
   const addNode = (
     nodeId: string,
@@ -57,9 +57,14 @@ function snapshotForTransport(source: ApplicationSnapshot): Snapshot {
   }
   const inspections: Record<string, VariableNodeInspection> = {};
   for (const [nodeId, inspection] of Object.entries(source.inspections)) {
+    const variant = inspection.value?.value;
+    const enumLabel =
+      variant?.arrayType === "Scalar" && typeof variant.value === "number"
+        ? inspection.enumLabels?.[String(variant.value)]
+        : undefined;
     const liveValue = inspection.value
       ? {
-          displayValue: displayValue(inspection.value.value?.value ?? null),
+          displayValue: displayValue(enumLabel ?? variant?.value ?? null),
           status: inspection.value.status.name,
           ...(inspection.value.sourceTimestamp ? { sourceTimestamp: inspection.value.sourceTimestamp } : {}),
           ...(inspection.value.serverTimestamp ? { serverTimestamp: inspection.value.serverTimestamp } : {}),
@@ -94,8 +99,12 @@ function snapshotForTransport(source: ApplicationSnapshot): Snapshot {
       nodeId,
       points.slice(-500).map((point) => ({
         timestamp: point.timestamp,
-        displayValue: displayValue(point.value),
+        timestampSource: point.timestampSource,
+        displayValue: displayValue(point.enumLabel ?? point.value),
         status: point.status.name,
+        chartEligible: point.chartEligible,
+        ...(point.chartValue === undefined ? {} : { chartValue: point.chartValue }),
+        gapBefore: point.gapBefore,
       })),
     ]),
   );

@@ -22,7 +22,19 @@ const snapshot: Snapshot = {
       liveValue: { displayValue: "42", status: "Good", stale: false, outOfRange: true },
     },
   },
-  trends: { [nodeId]: [{ timestamp: "trend-observed-time", displayValue: "42", status: "Good" }] },
+  trends: {
+    [nodeId]: [
+      {
+        timestamp: "trend-observed-time",
+        timestampSource: "source",
+        displayValue: "42",
+        status: "Good",
+        chartEligible: true,
+        chartValue: 42,
+        gapBefore: true,
+      },
+    ],
+  },
 };
 
 function render(resynchronizing: boolean, controllerRole: "observer" | "controller" = "observer", current = snapshot) {
