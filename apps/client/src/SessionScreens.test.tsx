@@ -23,8 +23,27 @@ const snapshot: Snapshot = {
     },
   },
   trends: {
-    [nodeId]: [{ timestamp: "observed-time", displayValue: "42", status: "Good" }],
-    "ns=1;s=Level": [{ timestamp: "other-time", displayValue: "7", status: "Uncertain" }],
+    [nodeId]: [
+      {
+        timestamp: "observed-time",
+        timestampSource: "source",
+        displayValue: "42",
+        status: "Good",
+        chartEligible: true,
+        chartValue: 42,
+        gapBefore: true,
+      },
+    ],
+    "ns=1;s=Level": [
+      {
+        timestamp: "other-time",
+        timestampSource: "source",
+        displayValue: "7",
+        status: "Uncertain",
+        chartEligible: false,
+        gapBefore: true,
+      },
+    ],
   },
 };
 

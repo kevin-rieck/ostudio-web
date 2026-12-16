@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { BrowseResult } from "@ostudio/contracts";
 import { createServer, type TimerScheduler, type WebServer } from "./server.js";
+import { snapshotForTransport } from "./main.js";
 
 let server: WebServer | undefined;
 const developmentEnvironment = {
@@ -58,6 +59,85 @@ afterEach(async () => {
 });
 
 describe("server routes", () => {
+  it("projects retained typed Session Trend points through the snapshot route", async () => {
+    const source: import("@ostudio/application").ApplicationSnapshot = {
+      connection: { state: "connected", connectionGeneration: 1 },
+      safety: { readOnly: true, safetyGeneration: 1 },
+      watchlist: ["node"],
+      inspections: {
+        node: {
+          nodeId: "node",
+          stale: false,
+          outOfRange: false,
+          value: {
+            status: { name: "Good", value: 0 },
+            value: { dataType: "UInt64", arrayType: "Scalar", value: "18446744073709551615" },
+          },
+        },
+      },
+      trends: {
+        node: [
+          {
+            timestamp: "2026-01-01T00:00:00.000Z",
+            timestampSource: "source",
+            value: 2.5,
+            status: { name: "Good", value: 0 },
+            chartEligible: true,
+            chartValue: 2.5,
+            gapBefore: true,
+          },
+          {
+            timestamp: "2026-01-01T00:00:01.000Z",
+            timestampSource: "server",
+            value: "18446744073709551615",
+            status: { name: "Good", value: 0 },
+            chartEligible: false,
+            gapBefore: false,
+          },
+          {
+            timestamp: "2026-01-01T00:00:02.000Z",
+            timestampSource: "receipt",
+            value: 1,
+            enumLabel: "On",
+            status: { name: "Uncertain", value: 0x40000000 },
+            chartEligible: false,
+            gapBefore: true,
+          },
+        ],
+      },
+      search: { results: [], coverage: "complete", requests: 0, budget: 250 },
+      diagnostics: [],
+    };
+    server = await createServer({
+      env: developmentEnvironment,
+      runtime: { snapshot: () => snapshotForTransport(source) },
+    });
+    const login = await server.inject({
+      method: "POST",
+      url: "/api/v1/auth/login",
+      headers: { origin: "http://localhost:8080" },
+      payload: { username: "admin", password: "correct horse battery staple" },
+    });
+    const response = await server.inject({
+      method: "GET",
+      url: "/api/v1/snapshot",
+      headers: { cookie: String(login.headers["set-cookie"]) },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      inspections: { node: { liveValue: { displayValue: "18446744073709551615" } } },
+      trends: {
+        node: [
+          { timestampSource: "source", displayValue: "2.5", chartEligible: true, chartValue: 2.5, gapBefore: true },
+          { timestampSource: "server", displayValue: "18446744073709551615", chartEligible: false, gapBefore: false },
+          { timestampSource: "receipt", displayValue: "On", chartEligible: false, gapBefore: true },
+        ],
+      },
+    });
+    expect(response.json().trends.node[1]).not.toHaveProperty("chartValue");
+    expect(response.json().trends.node[0]).not.toHaveProperty("value");
+  });
+
   it("requires an origin and password file in production", async () => {
     await expect(createServer({ env: { NODE_ENV: "production" } })).rejects.toThrow(/public origin/i);
     await expect(
