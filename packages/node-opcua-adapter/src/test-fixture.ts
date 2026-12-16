@@ -103,6 +103,28 @@ export function addOpcUaTestVariable(
   };
 }
 
+export function addOpcUaTestUInt64Variable(fixture: OpcUaTestServer, nodeId: string): void {
+  const addressSpace = fixture.server.engine.addressSpace!;
+  addressSpace.getOwnNamespace().addVariable({
+    organizedBy: addressSpace.rootFolder.objects,
+    browseName: "UInt64Boundary",
+    nodeId,
+    dataType: DataType.UInt64,
+    value: { get: () => new Variant({ dataType: DataType.UInt64, value: "18446744073709551615" }) },
+  });
+}
+
+export function addOpcUaTestEnumVariable(fixture: OpcUaTestServer, nodeId: string): void {
+  const addressSpace = fixture.server.engine.addressSpace!;
+  addressSpace.getOwnNamespace().addVariable({
+    organizedBy: addressSpace.rootFolder.objects,
+    browseName: "StructureTypeValue",
+    nodeId,
+    dataType: "i=98",
+    value: { get: () => new Variant({ dataType: DataType.Int32, value: 1 }) },
+  });
+}
+
 export async function disposeOpcUaTestServer(fixture: OpcUaTestServer): Promise<void> {
   await fixture.server.shutdown().catch(() => undefined);
   await fixture.serverCertificateManager.dispose().catch(() => undefined);

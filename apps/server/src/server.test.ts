@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { BrowseResult } from "@ostudio/contracts";
 import { createServer, type TimerScheduler, type WebServer } from "./server.js";
+import { snapshotForTransport } from "./main.js";
 
 let server: WebServer | undefined;
 const developmentEnvironment = {
@@ -57,6 +59,85 @@ afterEach(async () => {
 });
 
 describe("server routes", () => {
+  it("projects retained typed Session Trend points through the snapshot route", async () => {
+    const source: import("@ostudio/application").ApplicationSnapshot = {
+      connection: { state: "connected", connectionGeneration: 1 },
+      safety: { readOnly: true, safetyGeneration: 1 },
+      watchlist: ["node"],
+      inspections: {
+        node: {
+          nodeId: "node",
+          stale: false,
+          outOfRange: false,
+          value: {
+            status: { name: "Good", value: 0 },
+            value: { dataType: "UInt64", arrayType: "Scalar", value: "18446744073709551615" },
+          },
+        },
+      },
+      trends: {
+        node: [
+          {
+            timestamp: "2026-01-01T00:00:00.000Z",
+            timestampSource: "source",
+            value: 2.5,
+            status: { name: "Good", value: 0 },
+            chartEligible: true,
+            chartValue: 2.5,
+            gapBefore: true,
+          },
+          {
+            timestamp: "2026-01-01T00:00:01.000Z",
+            timestampSource: "server",
+            value: "18446744073709551615",
+            status: { name: "Good", value: 0 },
+            chartEligible: false,
+            gapBefore: false,
+          },
+          {
+            timestamp: "2026-01-01T00:00:02.000Z",
+            timestampSource: "receipt",
+            value: 1,
+            enumLabel: "On",
+            status: { name: "Uncertain", value: 0x40000000 },
+            chartEligible: false,
+            gapBefore: true,
+          },
+        ],
+      },
+      search: { results: [], coverage: "complete", requests: 0, budget: 250 },
+      diagnostics: [],
+    };
+    server = await createServer({
+      env: developmentEnvironment,
+      runtime: { snapshot: () => snapshotForTransport(source) },
+    });
+    const login = await server.inject({
+      method: "POST",
+      url: "/api/v1/auth/login",
+      headers: { origin: "http://localhost:8080" },
+      payload: { username: "admin", password: "correct horse battery staple" },
+    });
+    const response = await server.inject({
+      method: "GET",
+      url: "/api/v1/snapshot",
+      headers: { cookie: String(login.headers["set-cookie"]) },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      inspections: { node: { liveValue: { displayValue: "18446744073709551615" } } },
+      trends: {
+        node: [
+          { timestampSource: "source", displayValue: "2.5", chartEligible: true, chartValue: 2.5, gapBefore: true },
+          { timestampSource: "server", displayValue: "18446744073709551615", chartEligible: false, gapBefore: false },
+          { timestampSource: "receipt", displayValue: "On", chartEligible: false, gapBefore: true },
+        ],
+      },
+    });
+    expect(response.json().trends.node[1]).not.toHaveProperty("chartValue");
+    expect(response.json().trends.node[0]).not.toHaveProperty("value");
+  });
+
   it("requires an origin and password file in production", async () => {
     await expect(createServer({ env: { NODE_ENV: "production" } })).rejects.toThrow(/public origin/i);
     await expect(
@@ -123,6 +204,54 @@ describe("server routes", () => {
     expect(
       (await server.inject({ method: "GET", url: "/api/v1/build", headers: { cookie: String(cookie) } })).statusCode,
     ).toBe(200);
+  });
+
+  it("distinguishes transient browse rate limiting from session-cap results and other runtime errors", async () => {
+    let failure: unknown = { code: "browse_budget_exhausted", message: "secret runtime details" };
+    const browse = vi.fn(async (): Promise<BrowseResult> => {
+      throw failure;
+    });
+    server = await createServer({ env: developmentEnvironment, runtime: { browse } });
+    const login = await server.inject({
+      method: "POST",
+      url: "/api/v1/auth/login",
+      headers: { origin: "http://localhost:8080" },
+      payload: { username: "admin", password: "correct horse battery staple" },
+    });
+    const headers = { origin: "http://localhost:8080", cookie: String(login.headers["set-cookie"]) };
+    await server.inject({ method: "POST", url: "/api/v1/controller/attach", headers });
+    const request = () =>
+      server!.inject({
+        method: "POST",
+        url: "/api/v1/address-space/browse?controllerGeneration=1",
+        headers,
+        payload: { nodeId: "i=85" },
+      });
+    const limited = await request();
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json()).toMatchObject({
+      code: "browse_budget_exhausted",
+      message: "Rate-Limited Browsing is available again shortly.",
+      correlationId: expect.stringMatching(/^cor-[A-Za-z0-9_-]{20,64}$/),
+    });
+    expect(limited.body).not.toContain("secret runtime details");
+    failure = new Error("secret runtime details");
+    const other = await request();
+    expect(other.statusCode).toBe(502);
+    expect(other.json()).toMatchObject({ code: "operation_failed" });
+    expect(other.body).not.toContain("secret runtime details");
+    const atSessionCap = {
+      nodeId: "i=85",
+      references: [],
+      status: { name: "Good", value: 0 },
+      requests: 0,
+      truncated: true,
+    };
+    browse.mockResolvedValueOnce(atSessionCap);
+    const capped = await request();
+    expect(capped.statusCode).toBe(200);
+    expect(capped.json()).toEqual(atSessionCap);
+    expect(browse).toHaveBeenCalledTimes(3);
   });
 
   it("manages Saved Connections through authenticated controller routes", async () => {
@@ -221,6 +350,18 @@ describe("server routes", () => {
     server = await createServer({
       env: developmentEnvironment,
       runtime: {
+        listSavedConnections: async () => ({ mode: "durable", savedConnections: [] }),
+        discover: async ({ endpointUrl }) => ({
+          servers: [],
+          endpoints: [
+            {
+              endpointUrl,
+              securityMode: "SignAndEncrypt",
+              securityPolicyUri: "http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256",
+              serverCertificateFingerprint: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            },
+          ],
+        }),
         saveSavedConnection: async (_id, request) => {
           saved.push(request);
         },
@@ -250,14 +391,27 @@ describe("server routes", () => {
       });
       expect(response.statusCode).toBe(400);
     }
+    const fingerprint = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const unreviewed = await server.inject({
+      method: "PUT",
+      url: "/api/v1/saved-connections/valid?controllerGeneration=1",
+      headers,
+      payload: { ...secure, serverCertificatePin: fingerprint },
+    });
+    expect(unreviewed.statusCode).toBe(409);
+    const reviewed = await server.inject({
+      method: "POST",
+      url: "/api/v1/saved-connections/valid/certificate-review?controllerGeneration=1",
+      headers,
+      payload: { endpoint: secure.endpoint, securityPolicy: secure.securityPolicy, securityMode: secure.securityMode },
+    });
+    expect(reviewed.statusCode).toBe(200);
+    expect(reviewed.json().fingerprint).toBe(fingerprint);
     const valid = await server.inject({
       method: "PUT",
       url: "/api/v1/saved-connections/valid?controllerGeneration=1",
       headers,
-      payload: {
-        ...secure,
-        serverCertificatePin: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-      },
+      payload: { ...secure, serverCertificatePin: fingerprint, certificateReviewId: reviewed.json().reviewId },
     });
     expect(valid.statusCode).toBe(204);
     const review = await server.inject({
@@ -268,6 +422,225 @@ describe("server routes", () => {
     });
     expect(review.statusCode).toBe(204);
     expect(saved).toHaveLength(2);
+  });
+
+  it("binds certificate reviews to the discovered endpoint, prior record and controlling generation", async () => {
+    const oldPin = `sha256:${"a".repeat(64)}`;
+    const newPin = `sha256:${"b".repeat(64)}`;
+    let saved = {
+      id: "plc",
+      name: "PLC",
+      endpoint: "opc.tcp://plc:4840",
+      securityPolicy: "Basic256Sha256",
+      securityMode: "SignAndEncrypt" as const,
+      serverCertificatePin: oldPin,
+      certificateReviewRequired: true as const,
+    } as import("@ostudio/contracts").SavedConnection;
+    server = await createServer({
+      env: developmentEnvironment,
+      runtime: {
+        listSavedConnections: async () => ({ mode: "durable", savedConnections: [saved] }),
+        discover: async ({ endpointUrl }) => ({
+          servers: [],
+          endpoints: [
+            {
+              endpointUrl,
+              securityMode: "SignAndEncrypt",
+              securityPolicyUri: "http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256",
+              serverCertificateFingerprint: newPin,
+            },
+          ],
+        }),
+        saveSavedConnection: async (id, body) => {
+          saved = { id, ...body };
+        },
+      },
+    });
+    const login = async () =>
+      String(
+        (
+          await server!.inject({
+            method: "POST",
+            url: "/api/v1/auth/login",
+            headers: { origin: "http://localhost:8080" },
+            payload: { username: "admin", password: "correct horse battery staple" },
+          })
+        ).headers["set-cookie"],
+      );
+    const first = { origin: "http://localhost:8080", cookie: await login() };
+    const second = { origin: "http://localhost:8080", cookie: await login() };
+    const generation = (
+      await server.inject({ method: "POST", url: "/api/v1/controller/attach", headers: first })
+    ).json().controllerGeneration;
+    const reviewBody = {
+      endpoint: saved.endpoint,
+      securityPolicy: saved.securityPolicy,
+      securityMode: saved.securityMode,
+    };
+    const review = async (headers: typeof first, gen: number) =>
+      server!.inject({
+        method: "POST",
+        url: `/api/v1/saved-connections/plc/certificate-review?controllerGeneration=${gen}`,
+        headers,
+        payload: reviewBody,
+      });
+    const save = async (headers: typeof first, gen: number, token: string, endpoint = saved.endpoint) =>
+      server!.inject({
+        method: "PUT",
+        url: `/api/v1/saved-connections/plc?controllerGeneration=${gen}`,
+        headers,
+        payload: { name: "PLC", ...reviewBody, endpoint, serverCertificatePin: newPin, certificateReviewId: token },
+      });
+    const initial = await review(first, generation);
+    expect(initial.json()).toMatchObject({ fingerprint: newPin, previousFingerprint: oldPin });
+    expect((await save(first, generation, initial.json().reviewId, "opc.tcp://other:4840")).statusCode).toBe(409);
+    const stale = await review(first, generation);
+    const nextGeneration = (
+      await server.inject({ method: "POST", url: "/api/v1/controller/takeover", headers: second })
+    ).json().controllerGeneration;
+    expect((await save(first, generation, stale.json().reviewId)).statusCode).toBe(409);
+    expect((await save(second, nextGeneration, stale.json().reviewId)).statusCode).toBe(409);
+    const fresh = await review(second, nextGeneration);
+    expect((await save(second, nextGeneration, fresh.json().reviewId)).statusCode).toBe(204);
+    expect(saved.serverCertificatePin).toBe(newPin);
+    expect(saved).not.toHaveProperty("certificateReviewId");
+    expect(saved).not.toHaveProperty("certificateReviewRequired");
+  });
+
+  it.each(["lease expiry", "logout"])("does not save a reviewed pin after %s during lookup", async (loss) => {
+    const clock = fakeTimers();
+    clock.setTime(1_000);
+    const pin = `sha256:${"b".repeat(64)}`;
+    let blockLookup = false;
+    let releaseLookup!: () => void;
+    let lookupStarted!: () => void;
+    const started = new Promise<void>((resolve) => (lookupStarted = resolve));
+    const gate = new Promise<void>((resolve) => (releaseLookup = resolve));
+    let revoked!: () => void;
+    const revocation = new Promise<void>((resolve) => (revoked = resolve));
+    const save = vi.fn();
+    server = await createServer({
+      env: developmentEnvironment,
+      now: clock.now,
+      timers: clock.timers,
+      runtime: {
+        setReadOnly: async () => {
+          if (blockLookup) revoked();
+        },
+        listSavedConnections: async () => {
+          if (blockLookup) {
+            lookupStarted();
+            await gate;
+          }
+          return { mode: "durable", savedConnections: [] };
+        },
+        discover: async ({ endpointUrl }) => ({
+          servers: [],
+          endpoints: [
+            {
+              endpointUrl,
+              securityMode: "SignAndEncrypt",
+              securityPolicyUri: "http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256",
+              serverCertificateFingerprint: pin,
+            },
+          ],
+        }),
+        saveSavedConnection: save,
+      },
+    });
+    const login = await server.inject({
+      method: "POST",
+      url: "/api/v1/auth/login",
+      headers: { origin: "http://localhost:8080" },
+      payload: { username: "admin", password: "correct horse battery staple" },
+    });
+    const headers = { origin: "http://localhost:8080", cookie: String(login.headers["set-cookie"]) };
+    await server.inject({ method: "POST", url: "/api/v1/controller/attach", headers });
+    const body = { endpoint: "opc.tcp://plc:4840", securityPolicy: "Basic256Sha256", securityMode: "SignAndEncrypt" };
+    const review = await server.inject({
+      method: "POST",
+      url: "/api/v1/saved-connections/plc/certificate-review?controllerGeneration=1",
+      headers,
+      payload: body,
+    });
+    expect(review.statusCode).toBe(200);
+    blockLookup = true;
+    const pending = server.inject({
+      method: "PUT",
+      url: "/api/v1/saved-connections/plc?controllerGeneration=1",
+      headers,
+      payload: { name: "PLC", ...body, serverCertificatePin: pin, certificateReviewId: review.json().reviewId },
+    });
+    await started;
+    let logout: Promise<unknown> | undefined;
+    if (loss === "lease expiry") clock.setTime(17_000);
+    else {
+      logout = server.inject({ method: "POST", url: "/api/v1/auth/logout", headers });
+      await revocation;
+    }
+    releaseLookup();
+    expect((await pending).statusCode).toBe(409);
+    await logout;
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("serializes takeover with an already-started Saved Connection write without reporting success", async () => {
+    let releaseWrite!: () => void;
+    let writeStarted!: () => void;
+    let takeoverRevoked!: () => void;
+    const gate = new Promise<void>((resolve) => (releaseWrite = resolve));
+    const started = new Promise<void>((resolve) => (writeStarted = resolve));
+    const revoked = new Promise<void>((resolve) => (takeoverRevoked = resolve));
+    let writing = false;
+    const save = vi.fn(async () => {
+      writing = true;
+      writeStarted();
+      await gate;
+    });
+    server = await createServer({
+      env: developmentEnvironment,
+      runtime: {
+        listSavedConnections: async () => ({ mode: "durable", savedConnections: [] }),
+        saveSavedConnection: save,
+        setReadOnly: async () => {
+          if (writing) takeoverRevoked();
+        },
+      },
+    });
+    const login = async () =>
+      String(
+        (
+          await server!.inject({
+            method: "POST",
+            url: "/api/v1/auth/login",
+            headers: { origin: "http://localhost:8080" },
+            payload: { username: "admin", password: "correct horse battery staple" },
+          })
+        ).headers["set-cookie"],
+      );
+    const first = { origin: "http://localhost:8080", cookie: await login() };
+    const second = { origin: "http://localhost:8080", cookie: await login() };
+    await server.inject({ method: "POST", url: "/api/v1/controller/attach", headers: first });
+    const pending = server.inject({
+      method: "PUT",
+      url: "/api/v1/saved-connections/plc?controllerGeneration=1",
+      headers: first,
+      payload: { name: "PLC", endpoint: "opc.tcp://plc:4840", securityMode: "None", securityPolicy: "None" },
+    });
+    await started;
+    let takeoverFinished = false;
+    const takeover = server
+      .inject({ method: "POST", url: "/api/v1/controller/takeover", headers: second })
+      .then((response) => {
+        takeoverFinished = true;
+        return response;
+      });
+    await revoked;
+    expect(takeoverFinished).toBe(false);
+    releaseWrite();
+    expect((await pending).statusCode).toBe(409);
+    expect((await takeover).statusCode).toBe(200);
+    expect(save).toHaveBeenCalledTimes(1);
   });
 
   it("returns typed not-found and bad-request responses for Saved Connection reconnects", async () => {
@@ -386,6 +759,7 @@ describe("server routes", () => {
       safety: { readOnly: true, safetyGeneration: 2 },
       connection: {
         state: "connected",
+        connectionGeneration: 7,
         endpoint: "opc.tcp://plc:4840",
         securityMode: "None",
         securityPolicy: "None",
@@ -464,6 +838,12 @@ describe("server routes", () => {
       payload: { endpointUrl: "opc.tcp://plc:4840" },
     });
     expect(discovered.statusCode).toBe(200);
+    const snapshot = await server.inject({ method: "GET", url: "/api/v1/snapshot", headers: { cookie: observer } });
+    expect(snapshot.statusCode).toBe(200);
+    expect(snapshot.json()).toMatchObject({
+      controller: { role: "observer", controllerGeneration: 1 },
+      connection: { state: "connected", connectionGeneration: 7 },
+    });
     server.recordConnectionDiagnostic({
       code: "connection_failed",
       endpoint: "opc.tcp://admin:secret@plc:4840/private",
