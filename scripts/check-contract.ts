@@ -326,10 +326,26 @@ function validateOpenApi(contract: unknown): void {
   if (!isObject(mutationRequest) || !isObject(mutationRequest.properties)) {
     throw new Error("mutation preparation must define a request model");
   }
-  for (const field of ["operationId", "kind", "targetNodeId", "inputDigest"]) {
+  for (const field of [
+    "operationId",
+    "kind",
+    "targetNodeId",
+    "dataType",
+    "value",
+    "connectionGeneration",
+    "safetyGeneration",
+  ]) {
     if (!(field in mutationRequest.properties)) {
       throw new Error(`mutation preparation is missing ${field}`);
     }
+  }
+  const confirmation = schemas.ConfirmMutationRequest;
+  if (
+    !isObject(confirmation) ||
+    !isObject(confirmation.properties) ||
+    Object.keys(confirmation.properties).sort().join(",") !== "challenge,targetNodeId"
+  ) {
+    throw new Error("mutation confirmation must not accept replacement inputs");
   }
   const challenge = schemas.MutationChallenge;
   if (!isObject(challenge) || !isObject(challenge.properties)) {

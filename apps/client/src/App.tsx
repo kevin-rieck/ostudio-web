@@ -9,12 +9,28 @@ import {
   type DiscoveredEndpoint,
   type EndpointDiscoveryResult,
   type MountedCredentialInventory,
+  type MutationChallenge,
+  type OperationOutcome,
+  type ScalarWriteType,
   type SavedConnection,
   type Snapshot,
 } from "@ostudio/contracts";
+import {
+  ReadOnlyControls,
+  VariableWrite,
+  writeDataType,
+  writeOutcomeMessage,
+  writeRequestError,
+} from "./VariableWrite.js";
 import { savedSecretForTarget, type SavedConnectionSecret } from "./saved-connection-secret.js";
 
 const api = createApiClient();
+const writeApi = createApiClient((url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) }));
+
+function writeConnectionIdentity(snapshot: Snapshot): string {
+  const { endpoint, securityMode, securityPolicy } = snapshot.connection;
+  return JSON.stringify([endpoint, securityMode, securityPolicy]);
+}
 
 function emptySavedConnection(): SavedConnection {
   return {
@@ -82,6 +98,8 @@ export function App() {
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState<string>();
+  const [writeMessage, setWriteMessage] = useState<string>();
+  const [unacknowledgedWrite, setUnacknowledgedWrite] = useState<{ nodeId: string; identity: string }>();
   const [insecureDevelopment, setInsecureDevelopment] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [resynchronizing, setResynchronizing] = useState(false);
@@ -106,6 +124,32 @@ export function App() {
   const [connectionDialogOpen, setConnectionDialogOpen] = useState(false);
   const [selectedConnectionId, setSelectedConnectionId] = useState<string>();
   const connectionDialog = useRef<HTMLDialogElement>(null);
+  const controllerGeneration = snapshot?.controller.controllerGeneration;
+  const safetyGeneration = snapshot?.safety.safetyGeneration;
+  const readOnly = snapshot?.safety.readOnly;
+  const writeInspection = snapshot?.safety.writeInspectionRequired;
+
+  useEffect(() => {
+    if (
+      !unacknowledgedWrite ||
+      controllerRole !== "controller" ||
+      controllerGeneration === undefined ||
+      readOnly !== false ||
+      resynchronizing
+    )
+      return;
+    // This non-mutating fail-safe can be attempted again after resynchronization, never the write itself.
+    let active = true;
+    void writeApi
+      .setReadOnly({ readOnly: true }, controllerGeneration)
+      .then((next) => {
+        if (active) acceptSnapshot(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [unacknowledgedWrite, controllerRole, controllerGeneration, readOnly, safetyGeneration, resynchronizing]);
 
   useEffect(() => {
     const dialog = connectionDialog.current;
@@ -334,7 +378,11 @@ export function App() {
     setSnapshot((current) => {
       const previousGeneration = current?.connection.connectionGeneration;
       const nextGeneration = next.connection.connectionGeneration;
-      return previousGeneration !== undefined && nextGeneration !== undefined && nextGeneration < previousGeneration
+      return current &&
+        ((previousGeneration !== undefined && nextGeneration !== undefined && nextGeneration < previousGeneration) ||
+          next.sequence < current.sequence ||
+          next.controller.controllerGeneration < current.controller.controllerGeneration ||
+          next.safety.safetyGeneration < current.safety.safetyGeneration)
         ? current
         : next;
     });
@@ -363,6 +411,8 @@ export function App() {
     setSearchQuery("");
     setWorking(false);
     setSignOutMessage(undefined);
+    setWriteMessage(undefined);
+    setUnacknowledgedWrite(undefined);
     setMessage(reason);
   }
 
@@ -610,6 +660,150 @@ export function App() {
     }, "Variable Node Inspection failed.");
   }
 
+  async function setReadOnly(enabled: boolean): Promise<void> {
+    if (!snapshot || controllerRole !== "controller") return;
+    if (!enabled && (unacknowledgedWrite || writeInspection || snapshot.connection.connectionGeneration === undefined))
+      return;
+    await withWorking(
+      async (wait) => {
+        acceptSnapshot(
+          await wait(
+            writeApi.setReadOnly(
+              enabled
+                ? { readOnly: true }
+                : {
+                    readOnly: false,
+                    confirmation: "DISABLE_READ_ONLY",
+                    connectionGeneration: snapshot.connection.connectionGeneration,
+                    safetyGeneration: snapshot.safety.safetyGeneration,
+                  },
+              snapshot.controller.controllerGeneration,
+            ),
+          ),
+        );
+      },
+      "Read-Only Mode could not be changed.",
+      setWriteMessage,
+    );
+  }
+
+  function showWriteOutcome(outcome: OperationOutcome): void {
+    setWriteMessage(writeOutcomeMessage(outcome));
+    void sessionControls.current?.refreshSnapshot().catch(() => undefined);
+  }
+
+  async function prepareWrite(nodeId: string, dataType: ScalarWriteType, value: string | number | boolean) {
+    if (!snapshot || snapshot.connection.connectionGeneration === undefined || !canWrite || !eventStreamHealthy.current)
+      return;
+    setWriteMessage(undefined);
+    const revision = authenticationRevision.current;
+    return withWorking(
+      async (wait) => {
+        try {
+          const result = await wait(
+            writeApi.prepareMutation(
+              {
+                operationId: `op-${crypto.randomUUID().replaceAll("-", "")}`,
+                kind: "variable-write",
+                targetNodeId: nodeId,
+                dataType,
+                value,
+                connectionGeneration: snapshot.connection.connectionGeneration!,
+                safetyGeneration: snapshot.safety.safetyGeneration,
+              },
+              snapshot.controller.controllerGeneration,
+            ),
+          );
+          if ("challenge" in result) return result.challenge;
+          showWriteOutcome(result.outcome);
+        } catch (error) {
+          if (revision === authenticationRevision.current)
+            setWriteMessage(
+              writeRequestError(error) ?? "Variable Node Write preparation failed. No value was written.",
+            );
+        }
+      },
+      "Variable Node Write preparation failed. No value was written.",
+      setWriteMessage,
+    );
+  }
+
+  async function confirmWrite(challenge: MutationChallenge, nodeId: string): Promise<void> {
+    if (
+      !snapshot ||
+      !canWrite ||
+      !eventStreamHealthy.current ||
+      working ||
+      selectedNodeId !== nodeId ||
+      challenge.controllerGeneration !== snapshot.controller.controllerGeneration ||
+      challenge.connectionGeneration !== snapshot.connection.connectionGeneration ||
+      challenge.safetyGeneration !== snapshot.safety.safetyGeneration
+    )
+      return;
+    setWriteMessage(undefined);
+    const revision = authenticationRevision.current;
+    await withWorking(
+      async (wait) => {
+        let outcome: OperationOutcome;
+        try {
+          outcome = await wait(
+            writeApi.confirmMutation(
+              challenge.operationId,
+              { challenge: challenge.challenge, targetNodeId: nodeId },
+              snapshot.controller.controllerGeneration,
+            ),
+          );
+          if (
+            outcome.operationId !== challenge.operationId ||
+            !["succeeded", "rejected", "unknown", "retained"].includes(outcome.status) ||
+            (outcome.status === "retained" &&
+              !["succeeded", "rejected", "unknown"].includes(outcome.retainedStatus ?? ""))
+          )
+            throw new Error("Unrecognized Variable Node Write response.");
+        } catch (error) {
+          if (revision !== authenticationRevision.current) return;
+          const rejection = writeRequestError(error);
+          if (rejection) {
+            setWriteMessage(rejection);
+            void sessionControls.current?.refreshSnapshot().catch(() => undefined);
+          } else {
+            setUnacknowledgedWrite({ nodeId: challenge.targetNodeId, identity: writeConnectionIdentity(snapshot) });
+            setWriteMessage(
+              "Variable Node Write outcome unknown. The response was lost. Do not retry; inspect the affected Variable Node.",
+            );
+          }
+          return;
+        }
+        if (outcome.status === "unknown" || outcome.retainedStatus === "unknown") {
+          setUnacknowledgedWrite({ nodeId: challenge.targetNodeId, identity: writeConnectionIdentity(snapshot) });
+        }
+        showWriteOutcome(outcome);
+      },
+      "Variable Node Write confirmation failed.",
+      setWriteMessage,
+    );
+  }
+
+  async function inspectWrite(nodeId: string): Promise<void> {
+    if (!snapshot || !canInspectWrite || working) return;
+    await withWorking(
+      async (wait) => {
+        const next = await wait(
+          writeApi.inspectAfterUnknownWrite({ nodeId }, snapshot.controller.controllerGeneration),
+        );
+        acceptSnapshot(next);
+        setUnacknowledgedWrite(undefined);
+        setSelection({ nodeId, connectionKey });
+        setWriteMessage(
+          "Fresh Variable Node Inspection completed. Review the Live Value before disabling Read-Only Mode.",
+        );
+        window.location.hash = "#address-space";
+      },
+      "A fresh Variable Node Inspection could not be completed.",
+      setWriteMessage,
+    );
+  }
+
   async function addToWatchlist(nodeId: string): Promise<void> {
     if (!snapshot) return;
     await withWorking(async (wait) => {
@@ -662,6 +856,17 @@ export function App() {
   const diagnosticScreen = workspaceLocation === "#diagnostic-report";
   const managerScreen = !explorerScreen && !watchlistScreen && !trendScreen && !diagnosticScreen;
   const selectedNode = snapshot?.nodes.find((node) => node.nodeId === selectedNodeId);
+  const safetyKey = `${connectionKey}:${controllerGeneration}:${safetyGeneration}`;
+  const currentController =
+    snapshot?.connection.state === "connected" && controllerRole === "controller" && !resynchronizing;
+  const writeBlocked = !!(writeInspection || unacknowledgedWrite);
+  const canWrite = currentController && readOnly === false && !writeBlocked;
+  const writeType = canWrite && selectedNodeId && writeDataType(snapshot, selectedNodeId);
+  const affectedNode = writeInspection?.nodeId ?? unacknowledgedWrite?.nodeId;
+  const matchingWriteConnection =
+    writeInspection?.canInspect ??
+    !!(snapshot && unacknowledgedWrite && writeConnectionIdentity(snapshot) === unacknowledgedWrite.identity);
+  const canInspectWrite = currentController && readOnly && matchingWriteConnection;
   const advertised = discovery?.requestedUrl === endpointUrl ? discovery.result : undefined;
   const anonymousEndpoint = advertised?.endpoints.find(
     (endpoint) => endpoint.endpointUrl === endpointUrl && endpoint.securityMode === "None",
@@ -747,6 +952,40 @@ export function App() {
                   Sign out
                 </button>
               </header>
+              {currentController && (
+                <div className="workspace-notice">
+                  <ReadOnlyControls
+                    key={safetyKey}
+                    readOnly={readOnly ?? true}
+                    disabled={working || (readOnly === true && writeBlocked)}
+                    onSet={(enabled) => void setReadOnly(enabled)}
+                  />
+                </div>
+              )}
+              {writeMessage && (
+                <p className="workspace-notice" role="status">
+                  {writeMessage}
+                </p>
+              )}
+              {affectedNode && (
+                <div className="warning workspace-notice" role="alert">
+                  <p>
+                    Variable Node Write outcome unknown. Do not retry. Inspect <code>{affectedNode}</code> on the
+                    original OPC UA Server before disabling Read-Only Mode.
+                  </p>
+                  {!matchingWriteConnection && (
+                    <p>Reconnect to the original OPC UA Server to complete the inspection.</p>
+                  )}
+                  {matchingWriteConnection && readOnly === false && (
+                    <p>Read-Only Mode must be restored before inspection.</p>
+                  )}
+                  {canInspectWrite && (
+                    <button type="button" disabled={working} onClick={() => void inspectWrite(affectedNode)}>
+                      Inspect after unknown write
+                    </button>
+                  )}
+                </div>
+              )}
               {signOutMessage && (
                 <p className="error workspace-notice" role="alert">
                   {signOutMessage}
@@ -829,6 +1068,18 @@ export function App() {
                 snapshot={snapshot}
                 selectedNodeId={selectedNodeId}
                 selectedNode={selectedNode}
+                variableWrite={
+                  writeType && selectedNodeId ? (
+                    <VariableWrite
+                      key={`${safetyKey}:${selectedNodeId}:${writeType}`}
+                      nodeId={selectedNodeId}
+                      dataType={writeType}
+                      working={working}
+                      onPrepare={(value) => prepareWrite(selectedNodeId, writeType, value)}
+                      onConfirm={(challenge, id) => void confirmWrite(challenge, id)}
+                    />
+                  ) : undefined
+                }
                 resynchronizing={resynchronizing}
                 working={working}
                 message={message}

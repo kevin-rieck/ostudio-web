@@ -4,6 +4,7 @@ import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
+import { ApplicationError, type ApplicationFacade, type WriteAuthority } from "@ostudio/application";
 import {
   loginRequestSchema,
   type BrowseRequest,
@@ -11,6 +12,9 @@ import {
   type ConnectionDiagnostic,
   type CertificateReviewRequest,
   type MountedCredentialInventory,
+  type ConfirmMutationRequest,
+  type PrepareMutationRequest,
+  type SetReadOnlyRequest,
   type EndpointDiscoveryRequest,
   type EndpointDiscoveryResult,
   type EventEnvelope,
@@ -57,7 +61,11 @@ export interface RuntimeShutdownHooks {
   inspectVariable?(request: VariableNodeRequest): Promise<void>;
   addToWatchlist?(request: VariableNodeRequest): Promise<void>;
   removeFromWatchlist?(request: VariableNodeRequest): Promise<void>;
-  setReadOnly?(readOnly: true): Promise<void> | void;
+  setReadOnly?(...args: Parameters<ApplicationFacade["setReadOnly"]>): Promise<void> | void;
+  restoreReadOnly?(): void;
+  prepareVariableWrite?: ApplicationFacade["prepareVariableWrite"];
+  confirmVariableWrite?: ApplicationFacade["confirmVariableWrite"];
+  inspectAfterUnknownWrite?: ApplicationFacade["inspectAfterUnknownWrite"];
   disconnect?(): Promise<void>;
   close?(): Promise<void>;
   flushLogs?(): Promise<void> | void;
@@ -429,7 +437,10 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
     unauthorized(reply);
     return false;
   };
-  const restoreReadOnly = (): Promise<void> => Promise.resolve(options.runtime?.setReadOnly?.(true));
+  const restoreReadOnly = async (): Promise<void> => {
+    if (options.runtime?.restoreReadOnly) options.runtime.restoreReadOnly();
+    else await options.runtime?.setReadOnly?.(true);
+  };
   const disconnectRuntime = async (message: string, bounded = false): Promise<void> => {
     const disconnect = options.runtime?.disconnect ?? options.runtime?.close;
     if (!disconnect) return;
@@ -543,7 +554,10 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
       recoverableControllerSessionId = undefined;
       controllerLeaseExpiresAt = undefined;
       controllerGeneration += 1;
-      await serializeControl(restoreReadOnly);
+      if (options.runtime?.restoreReadOnly) await restoreReadOnly();
+      await serializeControl(async () => {
+        if (!options.runtime?.restoreReadOnly) await restoreReadOnly();
+      });
       for (const client of [...eventClients]) closeEventClient(client);
       await disconnectRuntime("Unable to disconnect the runtime during shutdown.", true);
       try {
@@ -579,6 +593,8 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
       pathname.startsWith("/api/v1/address-space/") ||
       pathname.startsWith("/api/v1/saved-connections") ||
       pathname.startsWith("/api/v1/variables/") ||
+      pathname.startsWith("/api/v1/safety/") ||
+      pathname.startsWith("/api/v1/mutations/") ||
       pathname.startsWith("/api/v1/watchlist/");
     if (isLogin && !sameOrigin(request, config)) {
       void reply.code(403).send(errorBody("origin_rejected", "The request origin is not allowed."));
@@ -779,7 +795,7 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
   server.post("/api/v1/controller/renew", async (request, reply) => {
     const session = (request as RequestWithSession).authSession!;
     const generation = Number(new URL(request.url, config.publicOrigin).searchParams.get("controllerGeneration"));
-    return serializeControl(async () => {
+    const renew = async () => {
       if (!revalidateControllerSession(session, reply)) return;
       if (
         !Number.isSafeInteger(generation) ||
@@ -801,15 +817,23 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
       controllerLeaseExpiresAt = now() + controllerLeaseMilliseconds;
       scheduleControllerExpiry();
       return reply.code(204).send();
-    });
+    };
+    return writeInFlight &&
+      controllerOwner === session.id &&
+      controllerLeaseExpiresAt !== undefined &&
+      now() < controllerLeaseExpiresAt
+      ? renew()
+      : serializeControl(renew);
   });
+  let writeInFlight = false;
   let commandInFlight = false;
   let logoutRevokedSession: string | undefined;
   const controllerCommand = async <T>(
     request: FastifyRequest,
     reply: FastifyReply,
-    operation: (controllerCurrent: () => boolean) => Promise<T>,
+    operation: (controllerCurrent: () => boolean, authority: WriteAuthority) => Promise<T>,
     connectionChange = false,
+    completingWrite = false,
   ): Promise<T | undefined> =>
     serializeControl(async () => {
       const session = (request as RequestWithSession).authSession!;
@@ -824,18 +848,25 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
         return;
       }
       const controllerCurrent = (): boolean =>
+        !shuttingDown &&
         authenticator.valid(session.id) &&
         controllerOwner === session.id &&
         generation === controllerGeneration &&
         controllerLeaseExpiresAt !== undefined &&
         now() < controllerLeaseExpiresAt;
       commandInFlight = true;
+      writeInFlight = completingWrite;
       try {
-        const result = await operation(controllerCurrent);
+        const result = await operation(controllerCurrent, {
+          authenticatedSession: session,
+          controllerGeneration: generation,
+          isCurrent: controllerCurrent,
+        });
         if (!controllerCurrent()) {
           if (controllerOwner === session.id) await revokeControllerState();
           if (connectionChange && logoutRevokedSession !== session.id)
             await disconnectRuntime("Unable to disconnect the runtime after controller loss.");
+          if (completingWrite && result !== undefined) return result;
           if (!reply.sent)
             void reply
               .code(409)
@@ -844,6 +875,7 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
         }
         return result;
       } finally {
+        writeInFlight = false;
         commandInFlight = false;
       }
     });
@@ -1202,6 +1234,134 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
       runtimeError(reply, "operation_failed");
     }
   };
+  const mutationError = (reply: FastifyReply, error: unknown, operationId?: string): void => {
+    if (!(error instanceof ApplicationError)) return runtimeError(reply, "operation_failed");
+    const code = error.code === "invalid_request" ? "bad_request" : error.code;
+    const status = code === "bad_request" ? 400 : code === "challenge_expired" ? 410 : 409;
+    void reply.code(status).send(errorBody(code, error.message, operationId));
+  };
+  const validOperationId = (id: unknown): id is string =>
+    typeof id === "string" && /^op-[A-Za-z0-9]{20,64}$(?![\s\S])/.test(id);
+  const validGeneration = (generation: unknown): generation is number =>
+    typeof generation === "number" && Number.isSafeInteger(generation) && generation >= 0;
+  const validWriteTarget = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= 512;
+  server.post("/api/v1/safety/read-only", { bodyLimit: 1024 }, async (request, reply) =>
+    controllerCommand(request, reply, async (isCurrent) => {
+      const body = requestBody<SetReadOnlyRequest>(request);
+      if (
+        typeof body?.readOnly !== "boolean" ||
+        Object.keys(body).some(
+          (key) => !["readOnly", "confirmation", "connectionGeneration", "safetyGeneration"].includes(key),
+        )
+      )
+        return void reply.code(400).send(errorBody("bad_request", "The Read-Only Mode request is invalid."));
+      if (!options.runtime?.setReadOnly) return runtimeError(reply, "operation_failed");
+      try {
+        if (body.readOnly) await options.runtime.setReadOnly(true, undefined, undefined, isCurrent);
+        else {
+          if (body.confirmation !== "DISABLE_READ_ONLY")
+            throw new ApplicationError(
+              "confirmation_required",
+              "Disabling Read-Only Mode requires deliberate confirmation.",
+            );
+          if (!validGeneration(body.connectionGeneration) || !validGeneration(body.safetyGeneration))
+            throw new ApplicationError("invalid_request", "Connection and safety generations are required.");
+          await options.runtime.setReadOnly(
+            false,
+            body.confirmation,
+            {
+              connectionGeneration: body.connectionGeneration,
+              safetyGeneration: body.safetyGeneration,
+            },
+            isCurrent,
+          );
+        }
+        publishEvent("snapshot-required", { reason: "reconnect" });
+        return currentSnapshot(request);
+      } catch (error) {
+        mutationError(reply, error);
+      }
+    }),
+  );
+  server.post("/api/v1/mutations/prepare", { bodyLimit: 32 * 1024 }, async (request, reply) =>
+    controllerCommand(request, reply, async (_, authority) => {
+      const body = requestBody<PrepareMutationRequest>(request);
+      if (
+        body?.kind !== "variable-write" ||
+        !validOperationId(body.operationId) ||
+        !validWriteTarget(body.targetNodeId) ||
+        typeof body.dataType !== "string" ||
+        body.dataType.length > 16 ||
+        !(
+          typeof body.value === "boolean" ||
+          typeof body.value === "number" ||
+          (typeof body.value === "string" && body.value.length <= 4096)
+        ) ||
+        !validGeneration(body.connectionGeneration) ||
+        !validGeneration(body.safetyGeneration) ||
+        Object.keys(body).length !== 7
+      )
+        return void reply
+          .code(400)
+          .send(errorBody("bad_request", "The Variable Node Write preparation request is invalid."));
+      if (!options.runtime?.prepareVariableWrite) return runtimeError(reply, "operation_failed");
+      try {
+        return await options.runtime.prepareVariableWrite(body, authority, randomBytes(32).toString("base64url"));
+      } catch (error) {
+        mutationError(reply, error, body.operationId);
+      }
+    }),
+  );
+  server.post("/api/v1/mutations/:operationId/confirm", { bodyLimit: 4096 }, async (request, reply) =>
+    controllerCommand(
+      request,
+      reply,
+      async (_, authority) => {
+        const { operationId } = request.params as { operationId?: string };
+        const body = requestBody<ConfirmMutationRequest>(request);
+        if (
+          !validOperationId(operationId) ||
+          typeof body?.challenge !== "string" ||
+          !/^[A-Za-z0-9_-]{43}$(?![\s\S])/.test(body.challenge) ||
+          !validWriteTarget(body.targetNodeId) ||
+          Object.keys(body).length !== 2
+        )
+          return void reply
+            .code(400)
+            .send(errorBody("bad_request", "The Variable Node Write confirmation request is invalid."));
+        if (!options.runtime?.confirmVariableWrite) return runtimeError(reply, "operation_failed");
+        try {
+          const result = await options.runtime.confirmVariableWrite(
+            operationId,
+            body.challenge,
+            body.targetNodeId,
+            authority,
+            `cor-${randomBytes(16).toString("base64url")}`,
+          );
+          if (result.status === "unknown") publishEvent("snapshot-required", { reason: "reconnect" });
+          return result;
+        } catch (error) {
+          mutationError(reply, error, operationId);
+        }
+      },
+      false,
+      true,
+    ),
+  );
+  server.post("/api/v1/variables/inspect-after-unknown-write", { bodyLimit: 4096 }, async (request, reply) =>
+    controllerCommand(request, reply, async (isCurrent) => {
+      const body = variableNodeRequest(request);
+      if (!body) return void reply.code(400).send(errorBody("bad_request", "The Variable Node identifier is invalid."));
+      if (!options.runtime?.inspectAfterUnknownWrite) return runtimeError(reply, "operation_failed");
+      try {
+        await options.runtime.inspectAfterUnknownWrite(body.nodeId, isCurrent);
+        publishEvent("snapshot-required", { reason: "reconnect" });
+        return currentSnapshot(request);
+      } catch (error) {
+        mutationError(reply, error);
+      }
+    }),
+  );
   server.post("/api/v1/variables/inspect", async (request, reply) =>
     controllerCommand(request, reply, async () => {
       const body = variableNodeRequest(request);

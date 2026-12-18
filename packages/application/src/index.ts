@@ -1,3 +1,5 @@
+import { normalizeScalarWrite, normalizeWriteNodeId } from "./variable-write.js";
+
 export interface Clock {
   now(): Date;
 }
@@ -154,6 +156,7 @@ export interface OpcUaWriteRequest {
   nodeId: string;
   value: OpcUaVariant;
   attributeId?: number;
+  beforeWrite?: () => boolean;
 }
 
 export type OpcUaMutationOutcome = "succeeded" | "rejected" | "unknown";
@@ -315,6 +318,7 @@ export interface ConnectionSnapshot {
 export interface SafetySnapshot {
   readOnly: boolean;
   safetyGeneration: number;
+  writeInspectionRequired?: { nodeId: string; canInspect: boolean };
 }
 
 export type ReadOnlyConfirmation = true | "DISABLE_READ_ONLY";
@@ -412,6 +416,14 @@ export class ApplicationError extends Error {
       | "confirmation_required"
       | "connection_required"
       | "mutation_not_allowed"
+      | "safety_generation_mismatch"
+      | "controller_generation_mismatch"
+      | "challenge_expired"
+      | "challenge_mismatch"
+      | "write_metadata_mismatch"
+      | "write_inspection_required"
+      | "operation_id_limit_reached"
+      | "operation_result_unavailable"
       | "watchlist_limit_reached"
       | "browse_budget_exhausted"
       | "invalid_request",
@@ -422,6 +434,49 @@ export class ApplicationError extends Error {
   }
 }
 
+export interface WriteGenerations {
+  connectionGeneration: number;
+  safetyGeneration: number;
+}
+
+export interface WriteAuthority {
+  authenticatedSession: object;
+  controllerGeneration: number;
+  isCurrent(): boolean;
+}
+
+export interface PrepareVariableWrite extends WriteGenerations {
+  operationId: string;
+  targetNodeId: string;
+  dataType: string;
+  value: unknown;
+}
+
+export interface VariableWriteChallenge extends WriteGenerations {
+  operationId: string;
+  challenge: string;
+  targetNodeId: string;
+  controllerGeneration: number;
+  expiresAt: string;
+}
+
+export interface VariableWriteOutcome {
+  operationId: string;
+  correlationId: string;
+  status: OpcUaMutationOutcome | "retained";
+  retainedStatus?: OpcUaMutationOutcome;
+  code?: "write_metadata_mismatch" | "write_rejected";
+  completedAt: string;
+}
+
+type VariableWriteRecord = {
+  prepared?: { challenge: VariableWriteChallenge; value: OpcUaVariant; expiresAt: number };
+  confirmed?: { challenge: VariableWriteChallenge; outcome: VariableWriteOutcome };
+};
+
+const WRITE_CHALLENGE_MS = 30_000;
+const WRITE_OPERATION_ID_LIMIT = 1_000;
+
 export interface ApplicationFacade {
   snapshot(): ApplicationSnapshot;
   listSavedConnections(): Promise<SavedConnection[]>;
@@ -430,7 +485,26 @@ export interface ApplicationFacade {
   discover(request: OpcUaDiscoveryRequest): Promise<OpcUaDiscoveryResult>;
   connect(request: OpcUaConnectRequest): Promise<void>;
   disconnect(): Promise<void>;
-  setReadOnly(readOnly: boolean, confirmation?: ReadOnlyConfirmation): Promise<void>;
+  setReadOnly(
+    readOnly: boolean,
+    confirmation?: ReadOnlyConfirmation,
+    expected?: WriteGenerations,
+    isCurrent?: () => boolean,
+  ): Promise<void>;
+  restoreReadOnly(): void;
+  prepareVariableWrite(
+    request: PrepareVariableWrite,
+    authority: WriteAuthority,
+    token: string,
+  ): Promise<{ challenge: VariableWriteChallenge } | { outcome: VariableWriteOutcome }>;
+  confirmVariableWrite(
+    operationId: string,
+    token: string,
+    targetNodeId: string,
+    authority: WriteAuthority,
+    correlationId: string,
+  ): Promise<VariableWriteOutcome>;
+  inspectAfterUnknownWrite(nodeId: string, isCurrent: () => boolean): Promise<void>;
   browse(request: OpcUaBrowseRequest): Promise<OpcUaBrowseResult>;
   read(request: OpcUaReadRequest | OpcUaReadRequest[]): Promise<OpcUaReadResult | OpcUaReadResult[]>;
   search(query: string, candidates?: SearchCandidate[]): Promise<SearchSnapshot>;
@@ -674,6 +748,10 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
     ...config.deadlines,
   });
   let session: OpcUaSession | undefined;
+  let serverIdentity: string | undefined;
+  let writeInspection: { identity: string; nodeId: string } | undefined;
+  let interruptWrite: (() => void) | undefined;
+  const writeRecords = new WeakMap<object, Map<string, VariableWriteRecord>>();
   let unsubscribeConnectionLoss: (() => void) | undefined;
   let state: ApplicationSnapshot = freeze({
     connection: { state: "disconnected", connectionGeneration: 0 },
@@ -748,12 +826,42 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
     if (!session) throw new ApplicationError("connection_required", "An OPC UA connection is required.");
     return session;
   };
+  const safetyState = (readOnly: boolean): SafetySnapshot => ({
+    readOnly,
+    safetyGeneration: state.safety.safetyGeneration + 1,
+    ...(writeInspection && {
+      writeInspectionRequired: {
+        nodeId: writeInspection.nodeId,
+        canInspect: !!session && serverIdentity === writeInspection.identity,
+      },
+    }),
+  });
   const markSafety = (readOnly: boolean): void => {
-    update(
-      (current) => ({ ...current, safety: { readOnly, safetyGeneration: current.safety.safetyGeneration + 1 } }),
-      "safety-changed",
-    );
+    update((current) => ({ ...current, safety: safetyState(readOnly) }), "safety-changed");
   };
+  const checkWriteGenerations = (expected: WriteGenerations): void => {
+    if (
+      expected.connectionGeneration !== state.connection.connectionGeneration ||
+      expected.safetyGeneration !== state.safety.safetyGeneration
+    )
+      throw new ApplicationError(
+        "safety_generation_mismatch",
+        "The connection or Read-Only Mode changed. Start again from the current state.",
+      );
+  };
+  const requireCurrentController = (isCurrent: () => boolean): void => {
+    if (!isCurrent())
+      throw new ApplicationError("controller_generation_mismatch", "The controller lease is no longer current.");
+  };
+  const requireWriteEnabled = (): void => {
+    if (state.safety.readOnly) throw new ApplicationError("mutation_not_allowed", "Read-Only Mode is enabled.");
+    requireSession();
+  };
+  const retained = (outcome: VariableWriteOutcome): VariableWriteOutcome => ({
+    ...outcome,
+    status: "retained",
+    retainedStatus: outcome.status as OpcUaMutationOutcome,
+  });
   const unsubscribeAll = async (): Promise<void> => {
     const activeSubscriptions = [...subscriptions.values()];
     subscriptions.clear();
@@ -802,6 +910,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
     unsubscribeConnectionLoss?.();
     unsubscribeConnectionLoss = undefined;
     session = undefined;
+    serverIdentity = undefined;
     try {
       await unsubscribeAll();
       await client.disconnect();
@@ -821,13 +930,14 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
   const connectionLost = (generation: number, lostSession: OpcUaSession): void => {
     if (state.connection.connectionGeneration !== generation || session !== lostSession) return;
     session = undefined;
+    interruptWrite?.();
     unsubscribeConnectionLoss?.();
     unsubscribeConnectionLoss = undefined;
     update(
       (current) => ({
         ...current,
         connection: { ...current.connection, state: "connection-lost", error: "The OPC UA connection was lost." },
-        safety: { readOnly: true, safetyGeneration: current.safety.safetyGeneration + 1 },
+        safety: safetyState(true),
         inspections: Object.fromEntries(
           Object.entries(current.inspections).map(([nodeId, inspection]) => [nodeId, { ...inspection, stale: true }]),
         ),
@@ -988,6 +1098,12 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
             throw new ApplicationError("connection_required", "The OPC UA connection was lost during connection.");
           }
           session = connectedSession;
+          const securityMode = request.securityMode ?? "None";
+          serverIdentity = JSON.stringify([
+            safeEndpointUrl,
+            securityMode,
+            ...(securityMode === "None" ? [] : [request.securityPolicyUri, request.serverCertificateFingerprint]),
+          ]);
           resetSessionState(true);
           update(
             (current) => ({
@@ -1024,14 +1140,256 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
         }
       }),
     disconnect: () => serialized(() => teardown()),
-    setReadOnly: (readOnly, confirmation) =>
+    setReadOnly: (readOnly, confirmation, expected, isCurrent) =>
       serialized(async () => {
+        if (isCurrent) requireCurrentController(isCurrent);
+        if (expected) checkWriteGenerations(expected);
         if (!readOnly && confirmation !== true && confirmation !== "DISABLE_READ_ONLY")
           throw new ApplicationError("confirmation_required", "Disabling Read-Only Mode requires confirmation.");
+        if (!readOnly && writeInspection)
+          throw new ApplicationError(
+            "write_inspection_required",
+            "Inspect the Variable Node on the original OPC UA Server before disabling Read-Only Mode.",
+          );
         if (!readOnly && !session)
           throw new ApplicationError("connection_required", "An OPC UA connection is required.");
         if (state.safety.readOnly !== readOnly) markSafety(readOnly);
       }),
+    restoreReadOnly: () => {
+      interruptWrite?.();
+      markSafety(true);
+    },
+    prepareVariableWrite: (request, authority, token) =>
+      serialized(async () => {
+        requireCurrentController(authority.isCurrent);
+        checkWriteGenerations(request);
+        const operations = writeRecords.get(authority.authenticatedSession) ?? new Map<string, VariableWriteRecord>();
+        const key = `${request.connectionGeneration}:${request.operationId}`;
+        const prior = operations.get(key);
+        if (prior?.confirmed) return { outcome: retained(prior.confirmed.outcome) };
+        if (prior)
+          throw new ApplicationError("operation_result_unavailable", "This operation ID cannot be prepared again.");
+        if (operations.size >= WRITE_OPERATION_ID_LIMIT)
+          throw new ApplicationError(
+            "operation_id_limit_reached",
+            "The Variable Node Write operation ID limit has been reached for this authentication session.",
+          );
+        requireWriteEnabled();
+        const targetNodeId = normalizeWriteNodeId(request.targetNodeId);
+        const value = normalizeScalarWrite(request.dataType, request.value);
+        if (!targetNodeId || !value)
+          throw new ApplicationError("invalid_request", "The Variable Node identifier or scalar value is invalid.");
+        // NodeClass, DataType, ValueRank, ArrayDimensions, AccessLevel and UserAccessLevel are read from the server, not inspection state.
+        const attrs = [2, 14, 15, 16, 17, 18];
+        const expectedSession = requireSession();
+        const attributes = await safeRead(expectedSession, request.connectionGeneration, () =>
+          expectedSession.read(attrs.map((attributeId) => ({ nodeId: targetNodeId, attributeId }))),
+        );
+        requireCurrentController(authority.isCurrent);
+        checkWriteGenerations(request);
+        requireWriteEnabled();
+        const attribute = (id: number) => {
+          const result = attributes.find((item) => item.attributeId === id)?.dataValue;
+          return result?.status.value === 0 ? result.value : undefined;
+        };
+        const scalar = (id: number, type: OpcUaDataType) => {
+          const item = attribute(id);
+          return item?.arrayType === "Scalar" && item.dataType === type ? item.value : undefined;
+        };
+        const writable = (id: number): boolean => {
+          const level = scalar(id, "Byte");
+          return (
+            typeof level === "number" && Number.isInteger(level) && level >= 0 && level <= 255 && (level & 2) === 2
+          );
+        };
+        const declaredType = scalar(14, "NodeId");
+        const dimensions = attribute(16);
+        const validScalarDimensions =
+          (dimensions?.dataType === "Null" && dimensions.arrayType === "Scalar" && dimensions.value === null) ||
+          (dimensions?.dataType === "UInt32" &&
+            dimensions.arrayType === "Array" &&
+            Array.isArray(dimensions.value) &&
+            dimensions.value.length === 0);
+        if (
+          attributes.length !== attrs.length ||
+          scalar(2, "Int32") !== 2 ||
+          typeof declaredType !== "string" ||
+          variableDataType(declaredType) !== value.dataType ||
+          scalar(15, "Int32") !== -1 ||
+          !validScalarDimensions ||
+          !writable(17) ||
+          !writable(18)
+        )
+          throw new ApplicationError(
+            "write_metadata_mismatch",
+            "Fresh metadata does not permit the requested scalar Variable Node Write.",
+          );
+        const now = dependencies.clock.now().getTime();
+        for (const record of operations.values()) {
+          if (record.prepared && record.prepared.expiresAt <= now) record.prepared = undefined;
+        }
+        const expiresAt = now + WRITE_CHALLENGE_MS;
+        const challenge: VariableWriteChallenge = {
+          operationId: request.operationId,
+          challenge: token,
+          targetNodeId,
+          expiresAt: new Date(expiresAt).toISOString(),
+          connectionGeneration: request.connectionGeneration,
+          safetyGeneration: request.safetyGeneration,
+          controllerGeneration: authority.controllerGeneration,
+        };
+        operations.set(key, { prepared: { challenge: Object.freeze(challenge), value, expiresAt } });
+        writeRecords.set(authority.authenticatedSession, operations);
+        return { challenge };
+      }),
+    confirmVariableWrite: (operationId, token, targetNodeId, authority, correlationId) =>
+      serialized(async () => {
+        requireCurrentController(authority.isCurrent);
+        const record = writeRecords
+          .get(authority.authenticatedSession)
+          ?.get(`${state.connection.connectionGeneration}:${operationId}`);
+        const matchesTarget = (challenge: VariableWriteChallenge) =>
+          normalizeWriteNodeId(targetNodeId) === challenge.targetNodeId;
+        if (record?.confirmed) {
+          if (record.confirmed.challenge.challenge !== token || !matchesTarget(record.confirmed.challenge))
+            throw new ApplicationError(
+              "challenge_mismatch",
+              "The confirmation does not match the retained Variable Node Write.",
+            );
+          return retained(record.confirmed.outcome);
+        }
+        const prepared = record?.prepared;
+        if (!prepared)
+          throw new ApplicationError(
+            "challenge_expired",
+            "The Variable Node Write challenge is unavailable or expired.",
+          );
+        if (prepared.challenge.challenge !== token)
+          throw new ApplicationError("challenge_mismatch", "The Variable Node Write challenge does not match.");
+        record.prepared = undefined;
+        if (!matchesTarget(prepared.challenge))
+          throw new ApplicationError(
+            "challenge_mismatch",
+            "The selected Variable Node does not match the prepared target.",
+          );
+        if (dependencies.clock.now().getTime() >= prepared.expiresAt)
+          throw new ApplicationError("challenge_expired", "The Variable Node Write challenge has expired.");
+        if (authority.controllerGeneration !== prepared.challenge.controllerGeneration)
+          throw new ApplicationError(
+            "controller_generation_mismatch",
+            "The controller lease changed after preparation.",
+          );
+        checkWriteGenerations(prepared.challenge);
+        requireWriteEnabled();
+        const expectedSession = requireSession();
+        const identity = serverIdentity!;
+        let dispatched = false;
+        let stopped = false;
+        let deadline: unknown;
+        const interrupted = new Promise<OpcUaMutationResult>((resolve) => {
+          interruptWrite = () => {
+            stopped = true;
+            resolve({ outcome: dispatched ? "unknown" : "rejected" });
+          };
+          deadline = timers.setTimeout(interruptWrite, config.deadlines.writeTimeout!);
+        });
+        let result: OpcUaMutationResult;
+        try {
+          result = await Promise.race([
+            interrupted,
+            expectedSession.write({
+              nodeId: prepared.challenge.targetNodeId,
+              value: prepared.value,
+              beforeWrite: () => {
+                if (
+                  stopped ||
+                  dispatched ||
+                  !authority.isCurrent() ||
+                  session !== expectedSession ||
+                  state.safety.safetyGeneration !== prepared.challenge.safetyGeneration ||
+                  dependencies.clock.now().getTime() >= prepared.expiresAt
+                )
+                  return false;
+                dispatched = true;
+                return true;
+              },
+            }),
+          ]);
+        } catch {
+          result = { outcome: dispatched ? "unknown" : "rejected" };
+        } finally {
+          stopped = true;
+          timers.clearTimeout(deadline);
+          interruptWrite = undefined;
+        }
+        const outcome: VariableWriteOutcome = {
+          operationId,
+          correlationId,
+          status: result.outcome,
+          ...(result.outcome === "rejected" && {
+            code: result.error?.code === "invalid_metadata" ? "write_metadata_mismatch" : "write_rejected",
+          }),
+          completedAt: dependencies.clock.now().toISOString(),
+        };
+        record.confirmed = { challenge: prepared.challenge, outcome: Object.freeze(outcome) };
+        if (outcome.status === "unknown") {
+          writeInspection = { identity, nodeId: prepared.challenge.targetNodeId };
+          markSafety(true);
+        }
+        dependencies.logger?.info?.("Variable Node Write outcome.", {
+          actor: "admin",
+          endpoint: state.connection.endpointUrl && safeDiagnosticEndpoint(state.connection.endpointUrl),
+          nodeId: prepared.challenge.targetNodeId,
+          controllerGeneration: authority.controllerGeneration,
+          operationId,
+          correlationId,
+          outcome: outcome.status,
+          code: outcome.code,
+        });
+        return outcome;
+      }),
+    inspectAfterUnknownWrite: async (nodeId, isCurrent) => {
+      requireCurrentController(isCurrent);
+      const normalized = normalizeWriteNodeId(nodeId);
+      const requiredInspection = writeInspection;
+      if (
+        !normalized ||
+        (requiredInspection &&
+          (requiredInspection.identity !== serverIdentity || requiredInspection.nodeId !== normalized))
+      )
+        throw new ApplicationError(
+          "write_inspection_required",
+          "Inspect the affected Variable Node on the original OPC UA Server.",
+        );
+      if (!state.safety.readOnly)
+        throw new ApplicationError(
+          "write_inspection_required",
+          "Enable Read-Only Mode before inspecting a Variable Node after an unknown write.",
+        );
+      const expected = {
+        connectionGeneration: state.connection.connectionGeneration,
+        safetyGeneration: state.safety.safetyGeneration,
+      };
+      const inspection = await facade.inspectVariable(normalized);
+      await serialized(async () => {
+        requireCurrentController(isCurrent);
+        checkWriteGenerations(expected);
+        if (
+          !inspection.value?.value ||
+          inspection.value.value.dataType === "Null" ||
+          inspection.value.status.value !== 0 ||
+          !session
+        )
+          throw new ApplicationError(
+            "write_inspection_required",
+            "A fresh Live Value is required to complete the inspection.",
+          );
+        if (requiredInspection) {
+          writeInspection = undefined;
+          markSafety(true);
+        }
+      });
+    },
     browse: (request) => browse(request, true),
     read: async (request): Promise<OpcUaReadResult | OpcUaReadResult[]> => {
       const currentSession = requireSession();
@@ -1449,7 +1807,10 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
     },
     getTrend: (nodeId) => [...(trendPoints.get(nodeId) ?? [])],
     inspectMethod: (methodId) => requireSession().inspectMethod(methodId),
-    close: () => serialized(() => teardown(true)),
+    close: () => {
+      interruptWrite?.();
+      return serialized(() => teardown(true));
+    },
   };
   return facade;
 }

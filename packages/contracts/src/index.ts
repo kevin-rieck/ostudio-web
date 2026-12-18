@@ -18,7 +18,7 @@ export interface ApiError {
   retryable?: boolean;
 }
 
-export type ErrorCode = "authentication_required" | "bad_request" | "internal_error" | "confirmation_required" | "controller_required" | "controller_generation_mismatch" | "challenge_expired" | "connection_required" | "mutation_not_allowed" | "operation_id_limit_reached" | "operation_result_unavailable" | "origin_rejected" | "request_too_large" | "safety_generation_mismatch" | "watchlist_limit_reached" | "browse_budget_exhausted" | "discovery_failed" | "connection_failed" | "operation_failed" | "saved_connection_not_found";
+export type ErrorCode = "authentication_required" | "bad_request" | "internal_error" | "confirmation_required" | "controller_required" | "controller_generation_mismatch" | "challenge_expired" | "challenge_mismatch" | "write_metadata_mismatch" | "write_rejected" | "write_inspection_required" | "connection_required" | "mutation_not_allowed" | "operation_id_limit_reached" | "operation_result_unavailable" | "origin_rejected" | "request_too_large" | "safety_generation_mismatch" | "watchlist_limit_reached" | "browse_budget_exhausted" | "discovery_failed" | "connection_failed" | "operation_failed" | "saved_connection_not_found";
 
 export interface EndpointDiscoveryRequest {
   endpointUrl: string;
@@ -196,6 +196,12 @@ export interface SafetyState {
   readOnly: boolean;
   safetyGeneration: number;
   reason?: string;
+  writeInspectionRequired?: WriteInspectionRequired;
+}
+
+export interface WriteInspectionRequired {
+  nodeId: string;
+  canInspect: boolean;
 }
 
 export interface ConnectionSummary {
@@ -335,17 +341,33 @@ export type OperationId = string;
 
 export type CorrelationId = string;
 
-export type MutationKind = "variable-write" | "method-call";
+export interface SetReadOnlyRequest {
+  readOnly: boolean;
+  confirmation?: "DISABLE_READ_ONLY";
+  connectionGeneration?: number;
+  safetyGeneration?: number;
+}
+
+export type ScalarWriteType = "Boolean" | "SByte" | "Byte" | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64" | "UInt64" | "Float" | "Double" | "String" | "DateTime" | "ByteString";
 
 export interface PrepareMutationRequest {
   operationId: OperationId;
-  kind: MutationKind;
+  kind: "variable-write";
   targetNodeId: string;
-  inputDigest: string;
+  dataType: ScalarWriteType;
+  value: string | number | boolean;
+  connectionGeneration: number;
+  safetyGeneration: number;
 }
 
-export interface PrepareMutationResponse {
+export type PrepareMutationResponse = PreparedMutation | RetainedMutation;
+
+export interface PreparedMutation {
   challenge: MutationChallenge;
+}
+
+export interface RetainedMutation {
+  outcome: OperationOutcome;
 }
 
 export interface MutationChallenge {
@@ -355,12 +377,12 @@ export interface MutationChallenge {
   controllerGeneration: number;
   connectionGeneration: number;
   safetyGeneration: number;
-  kind?: MutationKind;
-  targetNodeId?: string;
+  targetNodeId: string;
 }
 
 export interface ConfirmMutationRequest {
   challenge: string;
+  targetNodeId: string;
 }
 
 export interface OperationOutcome {
@@ -368,6 +390,7 @@ export interface OperationOutcome {
   correlationId: CorrelationId;
   status: "succeeded" | "rejected" | "unknown" | "retained";
   code?: ErrorCode;
+  retainedStatus?: "succeeded" | "rejected" | "unknown";
   completedAt?: string;
 }
 
@@ -416,6 +439,7 @@ export interface ApiClient {
   browseAddressSpace(request: BrowseRequest, controllerGeneration: number): Promise<BrowseResult>;
   searchAddressSpace(request: SearchRequest, controllerGeneration: number): Promise<SearchResult>;
   inspectVariable(request: VariableNodeRequest, controllerGeneration: number): Promise<Snapshot>;
+  inspectAfterUnknownWrite(request: VariableNodeRequest, controllerGeneration: number): Promise<Snapshot>;
   addToWatchlist(request: VariableNodeRequest, controllerGeneration: number): Promise<Snapshot>;
   removeFromWatchlist(request: VariableNodeRequest, controllerGeneration: number): Promise<Snapshot>;
   getDiagnosticReport(): Promise<DiagnosticReport>;
@@ -429,8 +453,9 @@ export interface ApiClient {
   recoverController(): Promise<ControllerState>;
   takeOverController(): Promise<ControllerState>;
   renewControllerLease(controllerGeneration: number): Promise<void>;
-  prepareMutation(request: PrepareMutationRequest): Promise<PrepareMutationResponse>;
-  confirmMutation(operationId: OperationId, request: ConfirmMutationRequest): Promise<OperationOutcome>;
+  setReadOnly(request: SetReadOnlyRequest, controllerGeneration: number): Promise<Snapshot>;
+  prepareMutation(request: PrepareMutationRequest, controllerGeneration: number): Promise<PrepareMutationResponse>;
+  confirmMutation(operationId: OperationId, request: ConfirmMutationRequest, controllerGeneration: number): Promise<OperationOutcome>;
 }
 
 export function createApiClient(transport: ContractTransport = defaultTransport, baseUrl = ""): ApiClient {
@@ -514,6 +539,10 @@ export function createApiClient(transport: ContractTransport = defaultTransport,
     return send<Snapshot>("POST", "/api/v1/variables/inspect" + "?controllerGeneration=" + encodeURIComponent(String(controllerGeneration)), JSON.stringify(request));
   },
 
+  inspectAfterUnknownWrite(request: VariableNodeRequest, controllerGeneration: number): Promise<Snapshot> {
+    return send<Snapshot>("POST", "/api/v1/variables/inspect-after-unknown-write" + "?controllerGeneration=" + encodeURIComponent(String(controllerGeneration)), JSON.stringify(request));
+  },
+
   addToWatchlist(request: VariableNodeRequest, controllerGeneration: number): Promise<Snapshot> {
     return send<Snapshot>("POST", "/api/v1/watchlist/add" + "?controllerGeneration=" + encodeURIComponent(String(controllerGeneration)), JSON.stringify(request));
   },
@@ -566,12 +595,16 @@ export function createApiClient(transport: ContractTransport = defaultTransport,
     return send<void>("POST", "/api/v1/controller/renew" + "?controllerGeneration=" + encodeURIComponent(String(controllerGeneration)));
   },
 
-  prepareMutation(request: PrepareMutationRequest): Promise<PrepareMutationResponse> {
-    return send<PrepareMutationResponse>("POST", "/api/v1/mutations/prepare", JSON.stringify(request));
+  setReadOnly(request: SetReadOnlyRequest, controllerGeneration: number): Promise<Snapshot> {
+    return send<Snapshot>("POST", "/api/v1/safety/read-only" + "?controllerGeneration=" + encodeURIComponent(String(controllerGeneration)), JSON.stringify(request));
   },
 
-  confirmMutation(operationId: OperationId, request: ConfirmMutationRequest): Promise<OperationOutcome> {
-    return send<OperationOutcome>("POST", "/api/v1/mutations/{operationId}/confirm".replace("{operationId}", encodeURIComponent(String(operationId))), JSON.stringify(request));
+  prepareMutation(request: PrepareMutationRequest, controllerGeneration: number): Promise<PrepareMutationResponse> {
+    return send<PrepareMutationResponse>("POST", "/api/v1/mutations/prepare" + "?controllerGeneration=" + encodeURIComponent(String(controllerGeneration)), JSON.stringify(request));
+  },
+
+  confirmMutation(operationId: OperationId, request: ConfirmMutationRequest, controllerGeneration: number): Promise<OperationOutcome> {
+    return send<OperationOutcome>("POST", "/api/v1/mutations/{operationId}/confirm".replace("{operationId}", encodeURIComponent(String(operationId))) + "?controllerGeneration=" + encodeURIComponent(String(controllerGeneration)), JSON.stringify(request));
   }
   };
 }

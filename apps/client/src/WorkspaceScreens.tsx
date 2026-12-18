@@ -349,6 +349,7 @@ interface ExplorerProps {
   snapshot?: Snapshot;
   selectedNodeId?: string;
   selectedNode?: AddressSpaceNode;
+  variableWrite?: ReactNode;
   resynchronizing: boolean;
   working: boolean;
   message?: string;
@@ -764,6 +765,7 @@ export function ServerExplorer(props: ExplorerProps) {
                   <p>Select a Variable Node to inspect its Live Value and metadata.</p>
                 </section>
               )}
+              {props.variableWrite}
             </div>
           )}
         </div>

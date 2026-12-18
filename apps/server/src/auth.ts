@@ -56,6 +56,15 @@ export async function createAuthenticator(options: AuthenticatorOptions): Promis
   // Always verify against a real verifier for unknown usernames too.
   const dummy = await verifier(randomBytes(32).toString("base64url"));
   const sessions = new Map<string, AuthSession>();
+  const validSession = (token: string | undefined, timestamp: number): AuthSession | undefined => {
+    if (!token) return undefined;
+    const current = sessions.get(token);
+    if (current && (timestamp >= current.expiresAt || timestamp - current.lastActivityAt >= INACTIVITY_MS)) {
+      sessions.delete(token);
+      return undefined;
+    }
+    return current;
+  };
   const sourceFailures = new Map<string, FailureBucket>();
   const globalFailures: FailureBucket = { failures: 0, blockedUntil: 0 };
 
@@ -112,24 +121,18 @@ export async function createAuthenticator(options: AuthenticatorOptions): Promis
         lastActivityAt: timestamp,
         expiresAt: timestamp + ABSOLUTE_MS,
       };
+      for (const id of sessions.keys()) validSession(id, timestamp);
       sessions.set(token, session);
       return { ok: true, token, session };
     },
     session(token) {
-      if (!token) return undefined;
-      const current = sessions.get(token);
-      if (!current) return undefined;
       const timestamp = now();
-      if (timestamp >= current.expiresAt || timestamp - current.lastActivityAt >= INACTIVITY_MS) {
-        sessions.delete(token);
-        return undefined;
-      }
-      current.lastActivityAt = timestamp;
+      const current = validSession(token, timestamp);
+      if (current) current.lastActivityAt = timestamp;
       return current;
     },
     valid(token) {
-      const current = token && sessions.get(token);
-      return Boolean(current && now() < current.expiresAt && now() - current.lastActivityAt < INACTIVITY_MS);
+      return validSession(token, now()) !== undefined;
     },
     logout(token) {
       if (token) sessions.delete(token);

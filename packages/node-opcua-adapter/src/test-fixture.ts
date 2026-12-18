@@ -7,6 +7,7 @@ import {
   OPCUACertificateManager,
   OPCUAServer,
   SecurityPolicy,
+  StatusCodes,
   Variant,
   VariantArrayType,
 } from "node-opcua";
@@ -129,4 +130,29 @@ export async function disposeOpcUaTestServer(fixture: OpcUaTestServer): Promise<
   await fixture.server.shutdown().catch(() => undefined);
   await fixture.serverCertificateManager.dispose().catch(() => undefined);
   await rm(fixture.temporaryDirectory, { recursive: true, force: true });
+}
+
+export function addOpcUaTestWritableVariable(
+  fixture: OpcUaTestServer,
+  nodeId: string,
+  onWrite: (value: number) => "succeeded" | "rejected" | "unknown",
+): void {
+  const addressSpace = fixture.server.engine.addressSpace!;
+  let value = 0;
+  addressSpace.getOwnNamespace().addVariable({
+    organizedBy: addressSpace.rootFolder.objects,
+    browseName: "WritableScalar",
+    nodeId,
+    dataType: DataType.Double,
+    valueRank: -1,
+    value: {
+      get: () => new Variant({ dataType: DataType.Double, value }),
+      set: (next: Variant) => {
+        const outcome = onWrite(next.value as number);
+        if (outcome === "rejected") return StatusCodes.BadOutOfRange;
+        value = next.value as number;
+        return outcome === "unknown" ? StatusCodes.GoodCompletesAsynchronously : StatusCodes.Good;
+      },
+    },
+  });
 }

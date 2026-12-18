@@ -166,6 +166,7 @@ export async function start(): Promise<void> {
     clientFactory: (options) =>
       createNodeOpcuaAdapter({ ...options, outboundPolicy, resolveClientIdentity: mounted.resolve }),
     savedConnections,
+    logger: { info: (message, details) => serverRef.current?.log.info(details ?? {}, message) },
   });
   const runtime = {
     snapshot: (): Snapshot => snapshotForTransport(application.snapshot()),
@@ -229,7 +230,11 @@ export async function start(): Promise<void> {
       await application.unsubscribe(nodeId);
       await application.removeFromWatchlist(nodeId);
     },
-    setReadOnly: (readOnly: true): Promise<void> => application.setReadOnly(readOnly),
+    setReadOnly: application.setReadOnly,
+    restoreReadOnly: application.restoreReadOnly,
+    prepareVariableWrite: application.prepareVariableWrite,
+    confirmVariableWrite: application.confirmVariableWrite,
+    inspectAfterUnknownWrite: application.inspectAfterUnknownWrite,
     disconnect: (): Promise<void> => application.disconnect(),
     close: async (): Promise<void> => {
       if (snapshotEventTimer !== undefined) clearTimeout(snapshotEventTimer);

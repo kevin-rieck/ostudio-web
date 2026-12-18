@@ -242,6 +242,24 @@
         }
       }
     },
+    "/api/v1/variables/inspect-after-unknown-write": {
+      "post": {
+        "operationId": "inspectAfterUnknownWrite",
+        "parameters": [{ "name": "controllerGeneration", "in": "query", "required": true, "schema": { "type": "integer" } }],
+        "security": [{ "sessionCookie": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VariableNodeRequest" } } }
+        },
+        "responses": {
+          "200": { "description": "Authoritative snapshot after Variable Node Inspection.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Snapshot" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "409": { "$ref": "#/components/responses/ControllerUnavailable" },
+          "502": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
     "/api/v1/watchlist/add": {
       "post": {
         "operationId": "addToWatchlist",
@@ -445,17 +463,38 @@
         }
       }
     },
+    "/api/v1/safety/read-only": {
+      "post": {
+        "operationId": "setReadOnly",
+        "security": [{ "sessionCookie": [] }],
+        "parameters": [{"name": "controllerGeneration", "in": "query", "required": true, "schema": { "type": "integer", "minimum": 0 } }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SetReadOnlyRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "The authoritative snapshot after the controller's safety transition.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Snapshot" } } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "409": { "$ref": "#/components/responses/SafetyConflict" }
+        }
+      }
+    },
     "/api/v1/mutations/prepare": {
       "post": {
         "operationId": "prepareMutation",
         "security": [{ "sessionCookie": [] }],
+        "parameters": [{"name": "controllerGeneration", "in": "query", "required": true, "schema": { "type": "integer", "minimum": 0 } }],
         "requestBody": {
           "required": true,
           "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PrepareMutationRequest" } } }
         },
         "responses": {
-          "201": {
-            "description": "A one-time challenge was prepared. Bound inputs are retained server-side and are not returned.",
+          "200": {
+            "description": "A one-time challenge or an already retained outcome. Bound inputs are not returned.",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PrepareMutationResponse" } } }
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
@@ -475,7 +514,8 @@
             "in": "path",
             "required": true,
             "schema": { "$ref": "#/components/schemas/OperationId" }
-          }
+          },
+          {"name": "controllerGeneration", "in": "query", "required": true, "schema": { "type": "integer", "minimum": 0 } }
         ],
         "requestBody": {
           "required": true,
@@ -581,6 +621,10 @@
           "controller_required",
           "controller_generation_mismatch",
           "challenge_expired",
+          "challenge_mismatch",
+          "write_metadata_mismatch",
+          "write_rejected",
+          "write_inspection_required",
           "connection_required",
           "mutation_not_allowed",
           "operation_id_limit_reached",
@@ -855,7 +899,17 @@
         "properties": {
           "readOnly": { "type": "boolean" },
           "safetyGeneration": { "type": "integer", "minimum": 0 },
-          "reason": { "type": "string", "maxLength": 120 }
+          "reason": { "type": "string", "maxLength": 120 },
+          "writeInspectionRequired": { "$ref": "#/components/schemas/WriteInspectionRequired" }
+        }
+      },
+      "WriteInspectionRequired": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nodeId", "canInspect"],
+        "properties": {
+          "nodeId": { "type": "string", "maxLength": 512 },
+          "canInspect": { "type": "boolean" }
         }
       },
       "ConnectionSummary": {
@@ -1081,47 +1135,74 @@
         "minLength": 24,
         "maxLength": 68
       },
-      "MutationKind": {
+      "SetReadOnlyRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["readOnly"],
+        "properties": {
+          "readOnly": { "type": "boolean" },
+          "confirmation": { "type": "string", "enum": ["DISABLE_READ_ONLY"] },
+          "connectionGeneration": { "type": "integer", "minimum": 0 },
+          "safetyGeneration": { "type": "integer", "minimum": 0 }
+        },
+        "if": { "properties": { "readOnly": { "const": false } } },
+        "then": { "required": ["confirmation", "connectionGeneration", "safetyGeneration"] }
+      },
+      "ScalarWriteType": {
         "type": "string",
-        "enum": ["variable-write", "method-call"]
+        "enum": ["Boolean", "SByte", "Byte", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Float", "Double", "String", "DateTime", "ByteString"]
       },
       "PrepareMutationRequest": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["operationId", "kind", "targetNodeId", "inputDigest"],
+        "required": ["operationId", "kind", "targetNodeId", "dataType", "value", "connectionGeneration", "safetyGeneration"],
         "properties": {
           "operationId": { "$ref": "#/components/schemas/OperationId" },
-          "kind": { "$ref": "#/components/schemas/MutationKind" },
+          "kind": { "type": "string", "enum": ["variable-write"] },
           "targetNodeId": { "type": "string", "minLength": 1, "maxLength": 512 },
-          "inputDigest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+          "dataType": { "$ref": "#/components/schemas/ScalarWriteType" },
+          "value": { "oneOf": [{ "type": "string", "maxLength": 4096 }, { "type": "number" }, { "type": "boolean" }] },
+          "connectionGeneration": { "type": "integer", "minimum": 0 },
+          "safetyGeneration": { "type": "integer", "minimum": 0 }
         }
       },
       "PrepareMutationResponse": {
+        "oneOf": [{ "$ref": "#/components/schemas/PreparedMutation" }, { "$ref": "#/components/schemas/RetainedMutation" }]
+      },
+      "PreparedMutation": {
         "type": "object",
         "additionalProperties": false,
         "required": ["challenge"],
         "properties": { "challenge": { "$ref": "#/components/schemas/MutationChallenge" } }
       },
+      "RetainedMutation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["outcome"],
+        "properties": { "outcome": { "$ref": "#/components/schemas/OperationOutcome" } }
+      },
       "MutationChallenge": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["operationId", "challenge", "expiresAt", "controllerGeneration", "connectionGeneration", "safetyGeneration"],
+        "required": ["operationId", "challenge", "expiresAt", "controllerGeneration", "connectionGeneration", "safetyGeneration", "targetNodeId"],
         "properties": {
           "operationId": { "$ref": "#/components/schemas/OperationId" },
-          "challenge": { "type": "string", "minLength": 32, "maxLength": 256 },
+          "challenge": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$", "minLength": 43, "maxLength": 43 },
           "expiresAt": { "type": "string", "format": "date-time" },
           "controllerGeneration": { "type": "integer", "minimum": 0 },
           "connectionGeneration": { "type": "integer", "minimum": 0 },
           "safetyGeneration": { "type": "integer", "minimum": 0 },
-          "kind": { "$ref": "#/components/schemas/MutationKind" },
           "targetNodeId": { "type": "string", "maxLength": 512 }
         }
       },
       "ConfirmMutationRequest": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["challenge"],
-        "properties": { "challenge": { "type": "string", "minLength": 32, "maxLength": 256 } }
+        "required": ["challenge", "targetNodeId"],
+        "properties": {
+          "challenge": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$", "minLength": 43, "maxLength": 43 },
+          "targetNodeId": { "type": "string", "minLength": 1, "maxLength": 512 }
+        }
       },
       "OperationOutcome": {
         "type": "object",
@@ -1132,6 +1213,7 @@
           "correlationId": { "$ref": "#/components/schemas/CorrelationId" },
           "status": { "type": "string", "enum": ["succeeded", "rejected", "unknown", "retained"] },
           "code": { "$ref": "#/components/schemas/ErrorCode" },
+          "retainedStatus": { "type": "string", "enum": ["succeeded", "rejected", "unknown"] },
           "completedAt": { "type": "string", "format": "date-time" }
         }
       }

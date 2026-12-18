@@ -70,6 +70,35 @@ The terms **Read-Only Mode**, **Saved Connection**, **Troubleshooting Session**,
   `succeeded`. An unprovable result is `unknown`; it is never converted to
   `rejected` merely because a client-side deadline elapsed.
 
+### Variable Node Write in the web target
+
+- Leaving Read-Only Mode requires a second, explicit action against the rendered
+  connection, safety and controller generations. A replay after a transition
+  cannot re-enable writes. Pressing Enter does not confirm either action.
+- Preparation accepts one scalar on a Variable Node declared scalar by the OPC UA
+  Server. Both the preparation and dispatch check current metadata and write
+  access. The prepared target is normalized, the input stays server-side, and
+  the challenge expires after 30 seconds. Confirmation accepts the challenge
+  and target identifier, not replacement inputs. A target mismatch consumes the
+  challenge without sending a Write. A retained result identifies the original
+  outcome; it is not evidence that a new Write was sent. Every prepared ID,
+  including an expired or canceled preparation, counts toward the session limit.
+- Supported writes are Boolean, SByte, Byte, Int16, UInt16, Int32, UInt32, Int64,
+  UInt64, Float, Double, String, DateTime, and ByteString. Float uses the declared
+  OPC UA 32-bit precision. A successful response acknowledges the Write; the
+  application does not write again or read back automatically.
+- If a dispatched Write cannot be proven complete, the runtime restores
+  Read-Only Mode. A fresh, deliberate Variable Node Inspection is required on
+  the original connection or after reconnecting to the same endpoint, security
+  mode, policy and certificate pin. SecurityPolicy `None` only matches the
+  endpoint and remains explicitly unverified. Connecting to a different server
+  or updating a Watchlist does not acknowledge the required inspection. A
+  fresh reading does not rule out a late change at the OPC UA Server; review
+  Live Value and verify process state before another Write.
+- If the browser loses the confirmation response, it shows `unknown`, requests
+  safe restoration of Read-Only Mode when reachable, and requires inspection.
+  It never resends the confirmation to find out what happened.
+
 ## Private transport and redaction
 
 The versioned transport is private, same-origin JSON HTTP plus Server-Sent

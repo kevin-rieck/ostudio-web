@@ -4,9 +4,18 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { DataType, StatusCodes, Variant, VariantArrayType } from "node-opcua";
+import {
+  AccessLevelFlag,
+  DataType,
+  ServiceFault,
+  StatusCodes,
+  Variant,
+  VariantArrayType,
+  WriteRequest,
+} from "node-opcua";
+import type { Message, ServerSecureChannelLayer } from "node-opcua-secure-channel";
 import type { UAMethod, UAVariable } from "node-opcua-address-space";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { OpcUaClient, OpcUaSubscription } from "@ostudio/application";
 import { createNodeOpcuaAdapter } from "./index";
 import { createOpcUaTestServer, disposeOpcUaTestServer } from "./test-fixture";
@@ -368,6 +377,92 @@ describe("production node-opcua adapter", () => {
     } finally {
       await session.close();
       await adapter.disconnect();
+    }
+  });
+
+  it("does not dispatch without authorization or replay a write after an invalid session response", async () => {
+    const session = await adapter.connect({ endpointUrl, securityMode: "None" });
+    const observe = vi.fn();
+    server.on("request", observe); // Use the ordinary decoded server dispatch instead of the lean Write path.
+    const testServer = server as unknown as {
+      _on_WriteRequest(message: Message, channel: ServerSecureChannelLayer): void;
+    };
+    const handler = vi.spyOn(testServer, "_on_WriteRequest").mockImplementation((message, channel) => {
+      expect(message.request).toBeInstanceOf(WriteRequest);
+      channel.send_response(
+        "MSG",
+        new ServiceFault({ responseHeader: { serviceResult: StatusCodes.BadSessionIdInvalid } }),
+        message,
+      );
+    });
+    const originalAccess = writableVariable.accessLevel;
+    try {
+      const request = {
+        nodeId: writableVariable.nodeId.toString(),
+        value: { dataType: "Int32", arrayType: "Scalar", value: 42 },
+      } as const;
+      await expect(session.write({ ...request, beforeWrite: () => false })).resolves.toMatchObject({
+        outcome: "rejected",
+      });
+      expect(handler).not.toHaveBeenCalled();
+      writableVariable.accessLevel = AccessLevelFlag.CurrentRead;
+      const guard = vi.fn(() => true);
+      await expect(session.write({ ...request, beforeWrite: guard })).resolves.toMatchObject({
+        outcome: "rejected",
+        error: { code: "invalid_metadata" },
+      });
+      expect(guard).not.toHaveBeenCalled();
+      expect(handler).not.toHaveBeenCalled();
+      writableVariable.accessLevel = originalAccess;
+      const requestCount = server.engine.currentSessionCount;
+      await expect(session.write({ ...request, beforeWrite: () => true })).resolves.toMatchObject({
+        outcome: "rejected",
+      });
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(server.engine.currentSessionCount).toBe(requestCount);
+    } finally {
+      writableVariable.accessLevel = originalAccess;
+      server.off("request", observe);
+      handler.mockRestore();
+      await session.close();
+    }
+  });
+
+  it("classifies a late Variable Node Write response as unknown without any retransmission", async () => {
+    const shortWrite = createNodeOpcuaAdapter({
+      applicationName: "Write deadline test",
+      applicationUri: "urn:write-deadline-test",
+      writeTimeout: 250,
+    });
+    const session = await shortWrite.connect({ endpointUrl, securityMode: "None" });
+    const observe = vi.fn();
+    server.on("request", observe); // Use the ordinary decoded server dispatch instead of the lean Write path.
+    const testServer = server as unknown as {
+      _on_WriteRequest(message: Message, channel: ServerSecureChannelLayer): void;
+    };
+    const original = testServer._on_WriteRequest.bind(server);
+    let deliver!: () => void;
+    const handler = vi.spyOn(testServer, "_on_WriteRequest").mockImplementation((message, channel) => {
+      deliver = () => original(message, channel);
+    });
+    try {
+      await expect(
+        session.write({
+          nodeId: writableVariable.nodeId.toString(),
+          value: { dataType: "Int32", arrayType: "Scalar", value: 43 },
+          beforeWrite: () => true,
+        }),
+      ).resolves.toMatchObject({ outcome: "unknown", error: { code: "timeout" } });
+      expect(handler).toHaveBeenCalledTimes(1);
+      deliver();
+      await vi.waitFor(async () =>
+        expect((await session.read({ nodeId: writableVariable.nodeId.toString() })).dataValue.value?.value).toBe(43),
+      );
+      expect(handler).toHaveBeenCalledTimes(1);
+    } finally {
+      server.off("request", observe);
+      handler.mockRestore();
+      await shortWrite.disconnect();
     }
   });
 

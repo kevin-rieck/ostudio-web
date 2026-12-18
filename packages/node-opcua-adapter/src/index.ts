@@ -10,10 +10,15 @@ import {
   NumericRange,
   OPCUAClient,
   SecurityPolicy,
+  ServiceFault,
+  type StatusCode,
+  StatusCodes,
   TimestampsToReturn,
   UserTokenType,
   Variant,
   VariantArrayType,
+  WriteRequest,
+  WriteResponse,
   coerceInt64,
   coerceNodeId,
   coerceUInt64,
@@ -23,6 +28,7 @@ import type {
   Argument,
   BrowseResult,
   ClientMonitoredItem,
+  ClientSecureChannelLayer,
   ClientSession,
   ClientSubscription,
   EndpointDescription,
@@ -472,13 +478,17 @@ class NodeOpcuaSubscription implements OpcUaSubscription {
 
 class NodeOpcuaSession implements OpcUaSession {
   private readonly subscriptions = new Set<NodeOpcuaSubscription>();
+  private readonly authenticationToken: ClientSession["authenticationToken"];
   private browseQueue = Promise.resolve();
   private closed = false;
 
   constructor(
     private readonly owner: NodeOpcuaAdapter,
     private readonly session: ClientSession,
-  ) {}
+    private readonly channel: ClientSecureChannelLayer,
+  ) {
+    this.authenticationToken = session.authenticationToken;
+  }
 
   private ensureOpen(): void {
     if (this.closed) throw new NodeOpcuaAdapterError("not_connected", "The OPC UA session is closed.");
@@ -687,18 +697,47 @@ class NodeOpcuaSession implements OpcUaSession {
         error: { code: "invalid_metadata", message: "Variable Node metadata could not be revalidated." },
       };
     }
+    const scalarAttribute = (index: number, type: DataType) => {
+      const variant = metadata[index]!.value;
+      return variant.dataType === type && variant.arrayType === VariantArrayType.Scalar;
+    };
     const nodeClass = metadata[0]!.value.value;
     const dataType = nodeIdDataType(metadata[1]!.value.value);
-    const valueRank = Number(metadata[2]!.value.value);
-    const arrayDimensions = dimensions(metadata[3]!.value.value);
-    const accessLevel = Number(metadata[4]!.value.value);
-    const userAccessLevel = Number(metadata[5]!.value.value);
+    const valueRank: unknown = metadata[2]!.value.value;
+    const dimensionsVariant = metadata[3]!.value;
+    const arrayDimensions = dimensions(dimensionsVariant.value);
+    const accessLevel: unknown = metadata[4]!.value.value;
+    const userAccessLevel: unknown = metadata[5]!.value.value;
     if (
       nodeClass !== 2 ||
+      typeof accessLevel !== "number" ||
+      !Number.isInteger(accessLevel) ||
+      accessLevel < 0 ||
+      accessLevel > 255 ||
       (accessLevel & AccessLevelFlag.CurrentWrite) === 0 ||
+      typeof userAccessLevel !== "number" ||
+      !Number.isInteger(userAccessLevel) ||
+      userAccessLevel < 0 ||
+      userAccessLevel > 255 ||
       (userAccessLevel & AccessLevelFlag.CurrentWrite) === 0 ||
       dataType !== request.value.dataType ||
       arrayDimensions === null ||
+      typeof valueRank !== "number" ||
+      (request.beforeWrite &&
+        (valueRank !== -1 ||
+          request.value.arrayType !== "Scalar" ||
+          !scalarAttribute(0, DataType.Int32) ||
+          !scalarAttribute(1, DataType.NodeId) ||
+          !scalarAttribute(2, DataType.Int32) ||
+          !(
+            (dimensionsVariant.dataType === DataType.UInt32 &&
+              dimensionsVariant.arrayType === VariantArrayType.Array) ||
+            (dimensionsVariant.dataType === DataType.Null &&
+              dimensionsVariant.arrayType === VariantArrayType.Scalar &&
+              dimensionsVariant.value === null)
+          ) ||
+          !scalarAttribute(4, DataType.Byte) ||
+          !scalarAttribute(5, DataType.Byte))) ||
       !variantShapeMatches(request.value, valueRank, arrayDimensions)
     ) {
       return {
@@ -706,27 +745,74 @@ class NodeOpcuaSession implements OpcUaSession {
         error: { code: "invalid_metadata", message: "Variable Node metadata does not permit this write." },
       };
     }
-    let statusCode;
+    let wireRequest: WriteRequest;
     try {
-      const input = variantInput(request.value);
-      statusCode = await withDeadlineAt(
-        this.session.write({
-          nodeId: request.nodeId,
-          attributeId: request.attributeId ?? VALUE_ATTRIBUTE,
-          value: { value: input },
+      wireRequest = new WriteRequest({
+        requestHeader: { authenticationToken: this.authenticationToken },
+        nodesToWrite: [
+          {
+            nodeId: coerceNodeId(request.nodeId),
+            attributeId: VALUE_ATTRIBUTE,
+            value: { value: variantInput(request.value) },
+          },
+        ],
+      });
+    } catch {
+      return {
+        outcome: "rejected",
+        error: { code: "invalid_metadata", message: "Variable Node metadata or value is invalid." },
+      };
+    }
+    if (
+      !this.authenticationToken ||
+      this.session.authenticationToken !== this.authenticationToken ||
+      this.closed ||
+      !this.channel.isValid() ||
+      Date.now() >= deadline ||
+      (request.beforeWrite && !request.beforeWrite())
+    )
+      return { outcome: "rejected" };
+    // ClientSession.write can recreate a session and replay a request on BadSessionIdInvalid.
+    wireRequest.toString = () => "WriteRequest (content omitted)";
+    try {
+      const status = await withDeadlineAt(
+        new Promise<StatusCode>((resolve, reject) => {
+          this.channel.performMessageTransaction(wireRequest, (error, response) => {
+            if (error && "response" in error && error.response instanceof ServiceFault)
+              resolve(error.response.responseHeader.serviceResult);
+            else if (!error && response instanceof WriteResponse) {
+              const serviceStatus = response.responseHeader.serviceResult;
+              if (serviceStatus.isNotGood()) resolve(serviceStatus);
+              else if (response.results?.length === 1) resolve(response.results[0]!);
+              else reject(new Error("Missing OPC UA Write result."));
+            } else reject(error ?? new Error("Missing OPC UA Write response."));
+          });
         }),
         deadline,
       );
+      if (
+        ((status.value >>> 30) & 1) !== 0 ||
+        [
+          StatusCodes.GoodCompletesAsynchronously,
+          StatusCodes.BadTimeout,
+          StatusCodes.BadRequestTimeout,
+          StatusCodes.BadCommunicationError,
+          StatusCodes.BadNoCommunication,
+          StatusCodes.BadConnectionClosed,
+          StatusCodes.BadRequestInterrupted,
+          StatusCodes.BadUnexpectedError,
+          StatusCodes.BadInternalError,
+          StatusCodes.BadServerNotConnected,
+          StatusCodes.BadSecureChannelClosed,
+        ].some((code) => status.value >>> 16 === code.value >>> 16)
+      )
+        return { outcome: "unknown" };
+      return status.value >>> 30 === 0
+        ? { outcome: "succeeded", status: projectStatusCode(status) }
+        : mutationResult(status);
     } catch (error) {
-      if (error instanceof NodeOpcuaAdapterError) {
-        return {
-          outcome: "rejected",
-          error: { code: "invalid_metadata", message: "Variable Node metadata or value is invalid." },
-        };
-      }
       return mutationFailure(error);
     }
-    return mutationResult(statusCode);
   }
 
   private inspectMethodAt(methodId: string, deadline: number): Promise<OpcUaMethodDefinition> {
@@ -975,6 +1061,10 @@ class NodeOpcuaAdapter implements OpcUaClient {
           }
         : {}),
     });
+    let writeChannel: ClientSecureChannelLayer | undefined;
+    rawClient.once("secure_channel_created", (channel) => {
+      writeChannel = channel;
+    });
     let observedServerCertificate = false;
     let serverCertificateMismatch = false;
     let established = false;
@@ -1078,13 +1168,13 @@ class NodeOpcuaAdapter implements OpcUaClient {
           return created;
         });
       const rawSession = await guarded(pendingSession);
-      if (serverCertificateMismatch) {
+      if (serverCertificateMismatch || !writeChannel) {
         await rawSession.close(true).catch(() => undefined);
-        throw new Error("The server certificate changed during session creation.");
+        throw new Error("The OPC UA channel changed or was unavailable during session creation.");
       }
       established = true;
       this.rawClient = rawClient;
-      const session = new NodeOpcuaSession(this, rawSession);
+      const session = new NodeOpcuaSession(this, rawSession, writeChannel);
       this.session = session;
       return session;
     } catch {
