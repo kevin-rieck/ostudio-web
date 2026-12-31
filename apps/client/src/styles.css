@@ -706,6 +706,10 @@ dd {
   border: 0;
 }
 .tree-row .tree-node {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
   flex: 1;
   min-width: 0;
   text-align: left;
@@ -716,8 +720,32 @@ dd {
 .tree-row .tree-node:only-child {
   margin-left: 1.75rem;
 }
-.tree-row .tree-node span {
-  color: var(--muted);
+.node-class-icon {
+  width: 1.1rem;
+  height: 1.1rem;
+  flex: none;
+}
+.tree-row .tree-node::after {
+  content: attr(data-node-info);
+  position: absolute;
+  left: 2rem;
+  bottom: calc(100% - 0.1rem);
+  z-index: 2;
+  padding: 0.35rem 0.5rem;
+  color: var(--text);
+  background: var(--field);
+  border: 1px solid var(--outline);
+  border-radius: 4px;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.tree-row .tree-node:hover::after,
+.tree-row .tree-node:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
 }
 .tree-row .tree-node:hover,
 .tree-row .tree-node[aria-pressed="true"] {
@@ -766,6 +794,10 @@ dd {
   color: var(--accent);
   border: 1px solid var(--outline);
   border-radius: 4px;
+}
+.result-icon .node-class-icon {
+  width: 1.35rem;
+  height: 1.35rem;
 }
 .result-title {
   flex: 1;
