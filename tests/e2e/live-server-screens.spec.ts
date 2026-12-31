@@ -1,7 +1,7 @@
 import net from "node:net";
 import { expect, test, type Locator } from "@playwright/test";
 
-// shortcut: depends on the operator's local demo server; skipped when unreachable, when to upgrade: point at a stable fixture
+// Opt in only on the workstation with the demo server and Windows visual baselines.
 // The live server closes idle OPC UA sessions after 60 seconds, so the flow keeps the session exercised
 // (tree browsing, then a Watchlist subscription) like a real Troubleshooting Session would.
 const liveHost = "DESKTOP-5VML061";
@@ -25,7 +25,8 @@ async function reachable(): Promise<boolean> {
 }
 
 test("screens against a live OPC UA Server stay visually stable", async ({ page }) => {
-  test.skip(!(await reachable()), `live OPC UA server ${endpoint} is unreachable`);
+  test.skip(process.env.OSTUDIO_LIVE_TEST !== "1", "Set OSTUDIO_LIVE_TEST=1 for the local demo server");
+  expect(await reachable(), `live OPC UA server ${endpoint} is unreachable`).toBe(true);
 
   const compare = (name: string, mask: Locator[] = []) =>
     expect(page).toHaveScreenshot(`${name}.png`, { fullPage: true, animations: "disabled", caret: "hide", mask });
@@ -114,7 +115,9 @@ test("screens against a live OPC UA Server stay visually stable", async ({ page 
   await compare("inspection-live-desktop", [page.getByRole("region", { name: "Timestamps" })]);
 
   await page.getByRole("button", { name: "Add to Watchlist" }).click();
-  await expect(page.getByRole("button", { name: "Remove from Watchlist", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Remove from Watchlist", exact: true })).toBeEnabled({
+    timeout: 15_000,
+  });
   await page.getByRole("navigation", { name: "Workspace" }).getByRole("link", { name: "Watchlist" }).click();
   await expect(page.getByRole("heading", { name: "Watched Variable Nodes" })).toBeVisible();
   await expect(

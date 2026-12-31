@@ -525,6 +525,7 @@ export function ServerExplorer(props: ExplorerProps) {
         break;
       }
       rowsRemaining -= 1;
+      const label = reference.displayName.text ?? reference.browseName.name ?? reference.nodeId;
       const variable = reference.nodeClass === "Variable";
       const method = reference.nodeClass === "Method";
       const open = expanded.includes(reference.nodeId);
@@ -551,12 +552,13 @@ export function ServerExplorer(props: ExplorerProps) {
               type="button"
               className="secondary node-choice tree-node"
               data-node-info={reference.nodeClass}
+              aria-label={`${label} · ${reference.nodeClass}`}
               aria-pressed={variable ? props.selectedNodeId === reference.nodeId : undefined}
               disabled={working || method || (!controller && !variable)}
               onClick={() => navigate(reference.nodeId, variable)}
             >
               <NodeClassIcon nodeClass={reference.nodeClass} />
-              {reference.displayName.text ?? reference.browseName.name ?? reference.nodeId}
+              {label}
             </button>
           </div>
           {method && <p className="muted tree-note">Method Calls are not available in the web app.</p>}
@@ -721,6 +723,7 @@ export function ServerExplorer(props: ExplorerProps) {
                       type="button"
                       className="secondary node-choice tree-node"
                       data-node-info="Object"
+                      aria-label={`${rootName} · Object`}
                       disabled={working || (!controller && !branches[root])}
                       onClick={toggleRoot}
                     >
