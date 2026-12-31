@@ -2,7 +2,7 @@
 
 Browser-based OPC UA troubleshooting built with React, Node.js, TypeScript, and [`node-opcua`](https://github.com/node-opcua/node-opcua).
 
-> The project is in its foundation stage and is not ready for production use.
+> Read-only alpha for isolated test environments. Variable Node Writes and Method Calls are unavailable. Not for production use.
 
 ## Architecture
 
@@ -62,6 +62,15 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+Run `npm run test:e2e` with Chromium and Firefox installed. On the Windows demo workstation, use `OSTUDIO_LIVE_TEST=1 npm run test:e2e` in Bash to include the live OPC UA Server checks. These require the demo endpoint configured in `tests/e2e/live-server-screens.spec.ts` and an unused port 8080 for the ephemeral web server.
+
+## Deployment
+
+The target alpha image is `ghcr.io/kevin-rieck/ostudio-web:0.1.0-alpha.1` (non-root
+UID/GID 1000, read-only root, port 8080). The reference deployment is Docker
+Compose + Caddy: see [`compose.yaml`](compose.yaml), [`Caddyfile`](Caddyfile),
+and the operator guide in [`docs/deployment.md`](docs/deployment.md).
 
 ## Product and architecture documentation
 

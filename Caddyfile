@@ -1,0 +1,15 @@
+# OPC UA Studio Web — reference reverse proxy.
+# The site address comes from OSTUDIO_PUBLIC_ORIGIN (e.g. https://studio.example.com),
+# the same variable the Compose file passes to both containers.
+#
+# Caddy obtains and renews a public TLS certificate automatically when the
+# host is reachable on ports 80/443. For isolated plant networks, replace the
+# site block with `tls internal` (see docs/deployment.md).
+
+{$OSTUDIO_PUBLIC_ORIGIN} {
+	# The Node server sets its own security headers and cookies; proxy only.
+	reverse_proxy ostudio:8080 {
+		# Server-Sent Events (/api/v1/events) must reach the browser unbuffered.
+		flush_interval -1
+	}
+}

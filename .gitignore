@@ -9,3 +9,6 @@ test-results/
 *.log
 nul
 .DS_Store
+/data/
+/certs/
+/secrets/
