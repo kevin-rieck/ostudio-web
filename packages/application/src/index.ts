@@ -1,3 +1,7 @@
+import { createAddressSpace } from "./address-space.js";
+import { ApplicationError } from "./errors.js";
+export { ApplicationError } from "./errors.js";
+
 export interface Clock {
   now(): Date;
 }
@@ -399,22 +403,6 @@ export interface ApplicationEvent {
   snapshot: ApplicationSnapshot;
 }
 
-export class ApplicationError extends Error {
-  public constructor(
-    public readonly code:
-      | "confirmation_required"
-      | "connection_required"
-      | "mutation_not_allowed"
-      | "watchlist_limit_reached"
-      | "browse_budget_exhausted"
-      | "invalid_request",
-    message: string,
-  ) {
-    super(message);
-    this.name = "ApplicationError";
-  }
-}
-
 export interface ApplicationFacade {
   snapshot(): ApplicationSnapshot;
   listSavedConnections(): Promise<SavedConnection[]>;
@@ -543,70 +531,6 @@ function safeConnection(connection: SavedConnection, logger?: Logger): SavedConn
   };
 }
 
-function normalizedText(value: string | undefined): string {
-  return (value ?? "").trim().toLocaleLowerCase();
-}
-
-function candidateMatch(
-  candidate: SearchCandidate,
-  query: string,
-): { match: SearchResult["match"]; rank: number } | undefined {
-  const needle = normalizedText(query);
-  if (!needle) return undefined;
-  const aliases = (candidate.aliasNames ?? []).map(normalizedText);
-  const browse = normalizedText(candidate.browseName);
-  const display = normalizedText(candidate.displayName);
-  if (aliases.includes(needle)) return { match: "alias-exact", rank: 0 };
-  if (browse === needle) return { match: "browse-exact", rank: 1 };
-  if (display === needle) return { match: "display-exact", rank: 2 };
-  if (aliases.some((value) => value.startsWith(needle)) || browse.startsWith(needle) || display.startsWith(needle))
-    return { match: "prefix", rank: 3 };
-  if (aliases.some((value) => value.includes(needle)) || browse.includes(needle) || display.includes(needle))
-    return { match: "substring", rank: 4 };
-  return undefined;
-}
-
-function compareCodePoints(left: string, right: string): number {
-  const leftPoints = Array.from(left, (value) => value.codePointAt(0) ?? 0);
-  const rightPoints = Array.from(right, (value) => value.codePointAt(0) ?? 0);
-  for (let index = 0; index < Math.min(leftPoints.length, rightPoints.length); index += 1) {
-    const leftPoint = leftPoints[index] ?? 0;
-    const rightPoint = rightPoints[index] ?? 0;
-    if (leftPoint !== rightPoint) return leftPoint - rightPoint;
-  }
-  return leftPoints.length - rightPoints.length;
-}
-
-function indexSearchCandidate(index: Map<string, SearchCandidate>, candidate: SearchCandidate): void {
-  const existing = index.get(candidate.nodeId);
-  const distances = [existing?.distance, candidate.distance].filter(
-    (distance): distance is number => distance !== undefined,
-  );
-  index.set(candidate.nodeId, {
-    ...existing,
-    ...candidate,
-    ...((candidate.nodeClass ?? existing?.nodeClass) ? { nodeClass: candidate.nodeClass ?? existing?.nodeClass } : {}),
-    ...(existing?.explicitBrowse === true || candidate.explicitBrowse === true ? { explicitBrowse: true } : {}),
-    ...(distances.length > 0 ? { distance: Math.min(...distances) } : {}),
-  });
-}
-
-function rankSearch(candidates: SearchCandidate[], query: string): SearchResult[] {
-  return candidates
-    .map((candidate) => {
-      const matched = candidateMatch(candidate, query);
-      if (!matched) return undefined;
-      return { ...candidate, match: matched.match, score: matched.rank };
-    })
-    .filter((candidate): candidate is SearchResult => candidate !== undefined)
-    .sort((left, right) => {
-      const explicit = (left.explicitBrowse === true ? 0 : 1) - (right.explicitBrowse === true ? 0 : 1);
-      const match = left.score - right.score;
-      const distance = (left.distance ?? Number.MAX_SAFE_INTEGER) - (right.distance ?? Number.MAX_SAFE_INTEGER);
-      return explicit || match || distance || compareCodePoints(left.nodeId, right.nodeId);
-    });
-}
-
 function valueAsNumber(value: OpcUaVariant | undefined): number | undefined {
   if (!value || value.arrayType !== "Scalar" || typeof value.value !== "number" || !Number.isFinite(value.value))
     return undefined;
@@ -667,18 +591,8 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
     diagnostics: [],
   });
   let transition = Promise.resolve();
-  const indexed = new Map<string, SearchCandidate>();
   const subscriptions = new Map<string, OpcUaSubscription>();
   const trendPoints = new Map<string, TrendPoint[]>();
-  let browseRequests = 0;
-  const shallowBrowseQueue: string[] = [];
-  const shallowBrowseDistances = new Map<string, number>();
-  const queuedShallowBrowseNodes = new Set<string>();
-  const visitedShallowBrowseNodes = new Set<string>();
-  let shallowBrowseTimer: unknown;
-  let shallowBrowseTimerResolve: (() => void) | undefined;
-  let shallowBrowseTransition = Promise.resolve();
-  let lastShallowBrowseAt: number | undefined;
   let activeSafeReads = 0;
   const waitingSafeReads: Array<() => void> = [];
   const isCurrentSession = (expected: OpcUaSession, generation: number): boolean =>
@@ -741,33 +655,29 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
     subscriptions.clear();
     await Promise.all(activeSubscriptions.map((subscription) => subscription.unsubscribe().catch(() => undefined)));
   };
+  const addressSpace = createAddressSpace({
+    clock: dependencies.clock,
+    timers,
+    intervalMilliseconds: config.shallowBrowseIntervalMilliseconds,
+    requestBudget: config.shallowBrowseRequestBudget,
+    currentSession: () => session,
+    currentGeneration: () => state.connection.connectionGeneration,
+    currentSearch: () => state.search,
+    currentBrowsed: () => state.browsed,
+    update: (change) => update(change, "search-changed"),
+  });
 
   const resetSessionState = (seedBrowseQueue = false): void => {
-    indexed.clear();
     subscriptions.clear();
     trendPoints.clear();
-    shallowBrowseQueue.length = 0;
-    queuedShallowBrowseNodes.clear();
-    shallowBrowseDistances.clear();
-    visitedShallowBrowseNodes.clear();
-    if (seedBrowseQueue) {
-      shallowBrowseQueue.push("i=85");
-      shallowBrowseDistances.set("i=85", 0);
-      queuedShallowBrowseNodes.add("i=85");
-    }
-    browseRequests = 0;
-    lastShallowBrowseAt = undefined;
-    if (shallowBrowseTimer !== undefined) timers.clearTimeout(shallowBrowseTimer);
-    shallowBrowseTimer = undefined;
-    shallowBrowseTimerResolve?.();
-    shallowBrowseTimerResolve = undefined;
+    const search = addressSpace.reset(seedBrowseQueue);
     update(
       (current) => ({
         ...current,
         watchlist: [],
         inspections: {},
         trends: {},
-        search: { results: [], coverage: "complete", requests: 0, budget: config.shallowBrowseRequestBudget },
+        search,
         browsed: undefined,
       }),
       "search-changed",
@@ -775,12 +685,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
   };
 
   const teardown = async (clearBrowseTimer = false): Promise<void> => {
-    if (clearBrowseTimer) {
-      if (shallowBrowseTimer !== undefined) timers.clearTimeout(shallowBrowseTimer);
-      shallowBrowseTimer = undefined;
-      shallowBrowseTimerResolve?.();
-      shallowBrowseTimerResolve = undefined;
-    }
+    if (clearBrowseTimer) addressSpace.stopPendingBrowse();
     unsubscribeConnectionLoss?.();
     unsubscribeConnectionLoss = undefined;
     session = undefined;
@@ -825,109 +730,8 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
     void serialized(() => unsubscribeAll());
   };
 
-  const shallowBrowse = async (): Promise<void> => {
-    if (!session || browseRequests >= config.shallowBrowseRequestBudget || shallowBrowseQueue.length === 0) {
-      update((current) => ({ ...current, search: { ...current.search, coverage: "incomplete" } }), "search-changed");
-      return;
-    }
-    const now = dependencies.clock.now().getTime();
-    if (lastShallowBrowseAt !== undefined && now - lastShallowBrowseAt < config.shallowBrowseIntervalMilliseconds)
-      return;
-    const currentSession = session;
-    const generation = state.connection.connectionGeneration;
-    const nodeId = shallowBrowseQueue.shift()!;
-    const distance = shallowBrowseDistances.get(nodeId) ?? 0;
-    queuedShallowBrowseNodes.delete(nodeId);
-    visitedShallowBrowseNodes.add(nodeId);
-    browseRequests += 1;
-    lastShallowBrowseAt = now;
-    update(
-      (current) => ({ ...current, search: { ...current.search, requests: browseRequests, coverage: "incomplete" } }),
-      "search-changed",
-    );
-    const result = await currentSession.browse({ nodeId, maxRequests: 1 });
-    if (session !== currentSession || state.connection.connectionGeneration !== generation) return;
-    for (const reference of result.references) {
-      indexSearchCandidate(indexed, {
-        nodeId: reference.nodeId,
-        nodeClass: reference.nodeClass,
-        browseName: reference.browseName.name,
-        displayName: reference.displayName.text,
-        explicitBrowse: false,
-        distance: distance + 1,
-      });
-      const browseable =
-        reference.isForward && ["Object", "ObjectType", "VariableType", "View"].includes(reference.nodeClass);
-      if (
-        browseable &&
-        !visitedShallowBrowseNodes.has(reference.nodeId) &&
-        !queuedShallowBrowseNodes.has(reference.nodeId)
-      ) {
-        shallowBrowseQueue.push(reference.nodeId);
-        shallowBrowseDistances.set(reference.nodeId, distance + 1);
-        queuedShallowBrowseNodes.add(reference.nodeId);
-      }
-    }
-    update(
-      (current) => ({ ...current, search: { ...current.search, requests: browseRequests, coverage: "incomplete" } }),
-      "search-changed",
-    );
-  };
-
-  const serializedShallowBrowse = (): Promise<void> => {
-    const result = shallowBrowseTransition.then(shallowBrowse, shallowBrowse);
-    shallowBrowseTransition = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
-  };
-
   const browse = (request: OpcUaBrowseRequest, showInExplorer: boolean): Promise<OpcUaBrowseResult> =>
-    serialized(async () => {
-      const currentSession = requireSession();
-      const generation = state.connection.connectionGeneration;
-      if (browseRequests >= config.shallowBrowseRequestBudget) {
-        update((current) => ({ ...current, search: { ...current.search, coverage: "incomplete" } }), "search-changed");
-        return state.browsed?.nodeId === request.nodeId
-          ? { ...state.browsed, truncated: true }
-          : {
-              nodeId: request.nodeId,
-              references: [],
-              status: { name: "Good", value: 0 },
-              requests: 0,
-              truncated: true,
-            };
-      }
-      const now = dependencies.clock.now().getTime();
-      if (lastShallowBrowseAt !== undefined && now - lastShallowBrowseAt < config.shallowBrowseIntervalMilliseconds)
-        throw new ApplicationError("browse_budget_exhausted", "Rate-Limited Browsing is available again shortly.");
-      browseRequests += 1;
-      lastShallowBrowseAt = now;
-      const result = await currentSession.browse({ ...request, maxRequests: 1 });
-      if (session !== currentSession || state.connection.connectionGeneration !== generation)
-        throw new ApplicationError("connection_required", "The OPC UA connection changed during browsing.");
-      update(
-        (current) => ({
-          ...current,
-          search: { ...current.search, requests: browseRequests, coverage: "incomplete" },
-        }),
-        "search-changed",
-      );
-      const distance = (shallowBrowseDistances.get(request.nodeId) ?? indexed.get(request.nodeId)?.distance ?? 0) + 1;
-      if (showInExplorer) update((current) => ({ ...current, browsed: result }), "search-changed");
-      for (const reference of result.references) {
-        indexSearchCandidate(indexed, {
-          nodeId: reference.nodeId,
-          nodeClass: reference.nodeClass,
-          browseName: reference.browseName.name,
-          displayName: reference.displayName.text,
-          explicitBrowse: true,
-          distance,
-        });
-      }
-      return result;
-    });
+    serialized(() => addressSpace.browse(request, showInExplorer));
 
   const facade: ApplicationFacade = {
     snapshot: () => state,
@@ -1022,61 +826,7 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
         Array.isArray(request) ? currentSession.read(request) : currentSession.read(request),
       );
     },
-    search: async (query, candidates = []) => {
-      for (const candidate of candidates)
-        indexSearchCandidate(indexed, { ...candidate, explicitBrowse: candidate.explicitBrowse ?? true });
-      const incompleteCoverage =
-        state.search.coverage === "incomplete" ||
-        [...indexed.values()].some((candidate) => candidate.explicitBrowse !== true);
-      const searchSession = session;
-      const searchGeneration = state.connection.connectionGeneration;
-      const hasPendingBrowse =
-        session !== undefined && browseRequests < config.shallowBrowseRequestBudget && shallowBrowseQueue.length > 0;
-      if (hasPendingBrowse) {
-        update((current) => ({ ...current, search: { ...current.search, coverage: "incomplete" } }), "search-changed");
-        const elapsed =
-          lastShallowBrowseAt === undefined
-            ? config.shallowBrowseIntervalMilliseconds
-            : dependencies.clock.now().getTime() - lastShallowBrowseAt;
-        if (elapsed >= config.shallowBrowseIntervalMilliseconds) {
-          await serializedShallowBrowse();
-        } else if (shallowBrowseTimer === undefined) {
-          await new Promise<void>((resolve) => {
-            const scheduledSession = session;
-            const scheduledGeneration = state.connection.connectionGeneration;
-            shallowBrowseTimerResolve = resolve;
-            shallowBrowseTimer = timers.setTimeout(
-              () => {
-                shallowBrowseTimer = undefined;
-                shallowBrowseTimerResolve = undefined;
-                if (session !== scheduledSession || state.connection.connectionGeneration !== scheduledGeneration) {
-                  resolve();
-                  return;
-                }
-                void serializedShallowBrowse().finally(resolve);
-              },
-              config.shallowBrowseIntervalMilliseconds - Math.max(0, elapsed),
-            );
-          });
-        }
-      }
-      if (session !== searchSession || state.connection.connectionGeneration !== searchGeneration) return state.search;
-      const matches = rankSearch([...indexed.values()], query);
-      const search = {
-        ...state.search,
-        results: matches.slice(0, 10_000),
-        coverage:
-          matches.length > 10_000 ||
-          incompleteCoverage ||
-          state.search.coverage === "incomplete" ||
-          (session !== undefined && shallowBrowseQueue.length > 0)
-            ? ("incomplete" as const)
-            : state.search.coverage,
-        requests: browseRequests,
-      };
-      update((current) => ({ ...current, search }), "search-changed");
-      return search;
-    },
+    search: (query, candidates) => addressSpace.search(query, candidates),
     inspectVariable: async (nodeId, metadata) => {
       const currentSession = requireSession();
       const generation = state.connection.connectionGeneration;
@@ -1099,7 +849,8 @@ export function createApplication(dependencies: ApplicationDependencies): Applic
         }
         const source = state;
         const reference = source.browsed?.references.find((candidate) => candidate.nodeId === nodeId);
-        const names = source.search.results.find((candidate) => candidate.nodeId === nodeId) ?? indexed.get(nodeId);
+        const names =
+          source.search.results.find((candidate) => candidate.nodeId === nodeId) ?? addressSpace.lookup(nodeId);
         let browseResult;
         try {
           browseResult = await browse({ nodeId }, false);

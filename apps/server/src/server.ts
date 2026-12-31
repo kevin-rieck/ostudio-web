@@ -22,21 +22,17 @@ import {
   type VariableNodeRequest,
 } from "@ostudio/contracts";
 import { createAuthenticator, authConstants, type AuthSession } from "./auth.js";
+import { createControllerLease, type TimeoutScheduler } from "./controller-lease.js";
+import { createEventStreams, type IntervalScheduler } from "./event-streams.js";
 
 const SESSION_COOKIE = "ostudio_session";
 const DEFAULT_CONTROLLER_LEASE_MS = 15_000;
 const DEFAULT_CONTROLLER_DISCONNECT_GRACE_MS = 5 * 60_000;
-const SSE_QUEUE_LIMIT = 100;
-const SSE_HEARTBEAT_MS = 15_000;
+
 const SHA256_PIN = /^sha256:[0-9a-f]{64}$/;
 type EventType = EventEnvelope["type"];
 type Environment = NodeJS.ProcessEnv;
-export interface TimerScheduler {
-  setTimeout(callback: () => void, milliseconds: number): unknown;
-  clearTimeout(handle: unknown): void;
-  setInterval?(callback: () => void, milliseconds: number): unknown;
-  clearInterval?(handle: unknown): void;
-}
+export type TimerScheduler = IntervalScheduler & TimeoutScheduler;
 
 export type SavedConnectionConnectResult = { outcome: "not_found" };
 
@@ -251,21 +247,6 @@ function unauthorized(reply: FastifyReply): void {
   void reply.code(401).send(errorBody("authentication_required", "Authentication is required."));
 }
 
-function controllerState(
-  session: AuthSession,
-  owner: string | undefined,
-  generation: number,
-  expiresAt: number | undefined,
-  recoverableSessionId?: string,
-): Snapshot["controller"] {
-  return {
-    role: owner === session.id ? "controller" : "observer",
-    controllerGeneration: generation,
-    ...(owner === session.id && expiresAt ? { leaseExpiresAt: new Date(expiresAt).toISOString() } : {}),
-    ...(recoverableSessionId === session.id ? { recoverable: true } : {}),
-  };
-}
-
 export async function createServer(options: ServerOptions = {}): Promise<WebServer> {
   const environment = options.env ?? process.env;
   const config = await runtimeConfig(environment);
@@ -298,10 +279,6 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
     throw new Error("controllerLeaseMilliseconds must be a positive integer.");
   if (!Number.isSafeInteger(controllerDisconnectGraceMilliseconds) || controllerDisconnectGraceMilliseconds <= 0)
     throw new Error("controllerDisconnectGraceMilliseconds must be a positive integer.");
-  let controllerOwner: string | undefined;
-  let controllerSession: AuthSession | undefined;
-  let recoverableControllerSessionId: string | undefined;
-  let controllerGeneration = 0;
   const diagnostics: ConnectionDiagnostic[] = [];
   const recordConnectionDiagnostic = (
     record: Pick<ConnectionDiagnostic, "code" | "outcome"> & { endpoint?: string },
@@ -319,16 +296,13 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
       code: record.code,
       actor: "admin",
       endpoint,
-      controllerGeneration,
+      controllerGeneration: lease.generation(),
       operationId: `op-${randomBytes(16).toString("hex")}`,
       correlationId: `cor-${randomBytes(16).toString("hex")}`,
       outcome: record.outcome,
     });
     if (diagnostics.length > 100) diagnostics.shift();
   };
-  let controllerLeaseExpiresAt: number | undefined;
-  let controllerExpiryTimer: unknown;
-  let disconnectGraceTimer: unknown;
   let shuttingDown = false;
   let shutdownPromise: Promise<void> | undefined;
   let controlQueue = Promise.resolve();
@@ -340,90 +314,9 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
     );
     return result;
   };
+  let commandInFlight = false;
+  let logoutRevokedSession: string | undefined;
 
-  type EventClient = {
-    sessionId: string;
-    response: import("node:http").ServerResponse;
-    queue: EventEnvelope[];
-    paused: boolean;
-    closed: boolean;
-    heartbeat: unknown;
-  };
-  const eventClients = new Set<EventClient>();
-  const eventHistory: EventEnvelope[] = [];
-  let sequence = 0;
-  const eventData = (event: EventEnvelope): string => `data: ${JSON.stringify(event)}\n\n`;
-  const closeEventClient = (client: EventClient): void => {
-    if (client.closed) return;
-    client.closed = true;
-    eventClients.delete(client);
-    if (timers.clearInterval) timers.clearInterval(client.heartbeat);
-    else clearInterval(client.heartbeat as NodeJS.Timeout);
-    client.response.end();
-  };
-  const expireEventClient = (client: EventClient): boolean => {
-    if (authenticator.valid(client.sessionId)) return false;
-    if (client.sessionId === controllerOwner) void revokeExpiredController();
-    closeEventClient(client);
-    return true;
-  };
-  const flushEventClient = (client: EventClient): void => {
-    if (client.closed) return;
-    if (expireEventClient(client)) return;
-    client.paused = false;
-    while (client.queue.length > 0 && !client.paused && !client.closed) {
-      const event = client.queue.shift()!;
-      try {
-        client.paused = !client.response.write(eventData(event));
-      } catch {
-        closeEventClient(client);
-      }
-    }
-  };
-  const sendEvent = (client: EventClient, event: EventEnvelope): void => {
-    if (client.closed) return;
-    if (expireEventClient(client)) return;
-    if (client.paused) {
-      const nodeId = "nodeId" in event.payload ? event.payload.nodeId : undefined;
-      const index = client.queue.findIndex((queued) => {
-        if (event.type === "snapshot-required") return queued.type === event.type;
-        return (
-          event.type === "live-value-changed" &&
-          queued.type === event.type &&
-          "nodeId" in queued.payload &&
-          queued.payload.nodeId === nodeId
-        );
-      });
-      if (index >= 0) {
-        client.queue.splice(index, 1);
-        client.queue.push(event);
-        return;
-      }
-      if (client.queue.length >= SSE_QUEUE_LIMIT) {
-        closeEventClient(client);
-        return;
-      }
-      client.queue.push(event);
-      return;
-    }
-    try {
-      client.paused = !client.response.write(eventData(event));
-    } catch {
-      closeEventClient(client);
-    }
-  };
-  const publishEvent = (type: EventType, payload: EventEnvelope["payload"]): EventEnvelope => {
-    const event = { sequence: ++sequence, buildVersion, type, payload } as EventEnvelope;
-    eventHistory.push(event);
-    if (eventHistory.length > SSE_QUEUE_LIMIT) eventHistory.shift();
-    for (const client of eventClients) sendEvent(client, event);
-    return event;
-  };
-  const eventSequence = (): number => sequence;
-  const clearDisconnectGrace = (): void => {
-    if (disconnectGraceTimer !== undefined) timers.clearTimeout(disconnectGraceTimer);
-    disconnectGraceTimer = undefined;
-  };
   const revalidateControllerSession = (session: AuthSession, reply: FastifyReply): boolean => {
     if (authenticator.valid(session.id)) return true;
     unauthorized(reply);
@@ -441,92 +334,31 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
       server.log.error(message);
     }
   };
-  const disconnectAfterGrace = (): void => {
-    disconnectGraceTimer = undefined;
-    void serializeControl(async () => {
-      if (shuttingDown || controllerOwner !== undefined || recoverableControllerSessionId === undefined) return;
-      recoverableControllerSessionId = undefined;
-      await disconnectRuntime("Unable to disconnect the runtime after controller loss.");
-    });
-  };
-  const scheduleDisconnectGrace = (): void => {
-    clearDisconnectGrace();
-    disconnectGraceTimer = timers.setTimeout(disconnectAfterGrace, controllerDisconnectGraceMilliseconds);
-  };
-  const revokeControllerState = async (): Promise<void> => {
-    if (controllerOwner === undefined) return;
-    recoverableControllerSessionId = controllerOwner;
-    controllerOwner = undefined;
-    controllerSession = undefined;
-    controllerLeaseExpiresAt = undefined;
-    if (controllerExpiryTimer !== undefined) timers.clearTimeout(controllerExpiryTimer);
-    controllerExpiryTimer = undefined;
-    controllerGeneration += 1;
-    scheduleDisconnectGrace();
-    publishEvent("ownership-changed", { role: "observer", controllerGeneration });
-    try {
-      await restoreReadOnly();
-    } catch (error) {
-      clearDisconnectGrace();
-      recoverableControllerSessionId = undefined;
-      await disconnectRuntime("Unable to disconnect the runtime after Read-Only Mode restoration failed.");
-      throw error;
-    }
-  };
-  const grantController = (session: AuthSession, generationAlreadyChanged = false): void => {
-    recoverableControllerSessionId = undefined;
-    clearDisconnectGrace();
-    controllerOwner = session.id;
-    controllerSession = session;
-    if (!generationAlreadyChanged) controllerGeneration += 1;
-    controllerLeaseExpiresAt = now() + controllerLeaseMilliseconds;
-    scheduleControllerExpiry();
-    publishEvent("ownership-changed", { role: "controller", controllerGeneration });
-  };
-  const revokeController = (): Promise<void> =>
-    commandInFlight && controllerOwner !== undefined
-      ? revokeControllerState()
-      : serializeControl(revokeControllerState);
-  async function revokeExpiredController(): Promise<void> {
-    try {
-      await revokeController();
-    } catch {
-      server.log.error("Unable to restore Read-Only Mode after authentication expiry.");
-    }
+  const streams = createEventStreams(buildVersion, timers, (sessionId) => {
+    if (authenticator.valid(sessionId)) return true;
+    void revokeExpiredOwner(sessionId);
+    return false;
+  });
+  const lease = createControllerLease({
+    now,
+    timers,
+    leaseMilliseconds: controllerLeaseMilliseconds,
+    graceMilliseconds: controllerDisconnectGraceMilliseconds,
+    serializeControl,
+    sessionValid: (sessionId) => authenticator.valid(sessionId),
+    commandInFlight: () => commandInFlight,
+    isShuttingDown: () => shuttingDown,
+    publishOwnershipChanged: (role, controllerGeneration) =>
+      streams.publishEvent("ownership-changed", { role, controllerGeneration }),
+    restoreReadOnly,
+    disconnectRuntime,
+    onRevocationFailure: (message) => server.log.error(message),
+  });
+  // Hoisted so the event-stream expiry callback can reference the lease before it exists.
+  function revokeExpiredOwner(sessionId: string): void {
+    void lease.revokeIfOwner(sessionId);
   }
-  const expireController = async (): Promise<void> => {
-    const authenticationExpired = controllerOwner !== undefined && !authenticator.valid(controllerOwner);
-    if (
-      commandInFlight &&
-      (authenticationExpired || (controllerLeaseExpiresAt !== undefined && now() >= controllerLeaseExpiresAt))
-    )
-      await revokeControllerState();
-    return serializeControl(async () => {
-      if (controllerOwner === undefined) return;
-      if (!authenticator.valid(controllerOwner)) {
-        await revokeControllerState();
-        return;
-      }
-      if (controllerLeaseExpiresAt === undefined || now() < controllerLeaseExpiresAt) {
-        scheduleControllerExpiry();
-        return;
-      }
-      await revokeControllerState();
-    });
-  };
-  const onControllerExpired = (): void => {
-    void expireController().catch(() => server.log.error("Unable to restore Read-Only Mode after controller expiry."));
-  };
-  const scheduleControllerExpiry = (): void => {
-    if (controllerExpiryTimer !== undefined) timers.clearTimeout(controllerExpiryTimer);
-    controllerExpiryTimer = undefined;
-    if (controllerLeaseExpiresAt === undefined) return;
-    const authenticationExpiresAt = controllerSession
-      ? Math.min(controllerSession.expiresAt, controllerSession.lastActivityAt + authConstants.inactivityMs)
-      : Number.POSITIVE_INFINITY;
-    const expiresAt = Math.min(controllerLeaseExpiresAt, authenticationExpiresAt);
-    controllerExpiryTimer = timers.setTimeout(onControllerExpired, Math.max(0, expiresAt - now()));
-  };
+  const { publishEvent, eventSequence } = streams;
 
   server.decorate("eventSequence", eventSequence);
   server.decorate("publishEvent", publishEvent);
@@ -535,16 +367,9 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
     if (shutdownPromise) return shutdownPromise;
     shutdownPromise = (async () => {
       shuttingDown = true;
-      if (controllerExpiryTimer !== undefined) timers.clearTimeout(controllerExpiryTimer);
-      controllerExpiryTimer = undefined;
-      clearDisconnectGrace();
-      controllerOwner = undefined;
-      controllerSession = undefined;
-      recoverableControllerSessionId = undefined;
-      controllerLeaseExpiresAt = undefined;
-      controllerGeneration += 1;
+      lease.reset();
       await serializeControl(restoreReadOnly);
-      for (const client of [...eventClients]) closeEventClient(client);
+      streams.closeAll();
       await disconnectRuntime("Unable to disconnect the runtime during shutdown.", true);
       try {
         await server.close();
@@ -555,10 +380,8 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
     return shutdownPromise;
   });
   server.addHook("onClose", async () => {
-    if (controllerExpiryTimer !== undefined) timers.clearTimeout(controllerExpiryTimer);
-    controllerExpiryTimer = undefined;
-    clearDisconnectGrace();
-    for (const client of [...eventClients]) closeEventClient(client);
+    lease.clearTimers();
+    streams.closeAll();
   });
 
   server.addHook("onRequest", async (request, reply) => {
@@ -588,8 +411,8 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
       if (isAuthSession) {
         const token = cookieValue(request.headers.cookie);
         current.authSession = authenticator.session(token);
-        if (current.authSession?.id === controllerOwner) scheduleControllerExpiry();
-        if (!current.authSession && token === controllerOwner) await revokeExpiredController();
+        if (current.authSession) lease.noteOwnerActivity(current.authSession.id);
+        if (!current.authSession) await lease.revokeIfOwner(token);
       }
       return;
     }
@@ -603,12 +426,12 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
     const token = cookieValue(request.headers.cookie);
     const session = authenticator.session(token);
     if (!session) {
-      if (token === controllerOwner) await revokeExpiredController();
+      await lease.revokeIfOwner(token);
       unauthorized(reply);
       return;
     }
     current.authSession = session;
-    if (session.id === controllerOwner) scheduleControllerExpiry();
+    lease.noteOwnerActivity(session.id);
   });
 
   server.setErrorHandler((error, request, reply) => {
@@ -646,20 +469,19 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
   server.post("/api/v1/auth/logout", async (request, reply) => {
     const session = (request as RequestWithSession).authSession!;
     authenticator.logout(cookieValue(request.headers.cookie));
-    for (const client of [...eventClients]) if (client.sessionId === session.id) closeEventClient(client);
-    const revokedDuringCommand = controllerOwner === session.id && commandInFlight;
+    streams.closeSession(session.id);
+    const revokedDuringCommand = lease.owner() === session.id && commandInFlight;
     if (revokedDuringCommand) {
       logoutRevokedSession = session.id;
-      await revokeControllerState();
+      await lease.revokeState();
     }
     await serializeControl(async () => {
-      if (controllerOwner !== session.id && recoverableControllerSessionId !== session.id) {
+      if (lease.owner() !== session.id && lease.recoverableSessionId() !== session.id) {
         if (logoutRevokedSession === session.id) logoutRevokedSession = undefined;
         return;
       }
-      if (controllerOwner === session.id) await revokeControllerState();
-      clearDisconnectGrace();
-      recoverableControllerSessionId = undefined;
+      if (lease.owner() === session.id) await lease.revokeState();
+      lease.clearRecovery();
       await disconnectRuntime("Unable to disconnect the runtime after logout.");
       if (logoutRevokedSession === session.id) logoutRevokedSession = undefined;
     });
@@ -676,7 +498,7 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
   server.get("/api/v1/build", async () => ({ buildVersion }));
   const currentSnapshot = (request: FastifyRequest): Snapshot => {
     const session = (request as RequestWithSession).authSession!;
-    const snapshotSequence = sequence;
+    const snapshotSequence = eventSequence();
     const runtimeSnapshot = options.runtime?.snapshot?.();
     return {
       ...(runtimeSnapshot ?? {
@@ -690,13 +512,7 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
       sequence: snapshotSequence,
       buildVersion,
       generatedAt: new Date(now()).toISOString(),
-      controller: controllerState(
-        session,
-        controllerOwner,
-        controllerGeneration,
-        controllerLeaseExpiresAt,
-        recoverableControllerSessionId,
-      ),
+      controller: lease.stateFor(session),
     } satisfies Snapshot;
   };
   server.get("/api/v1/snapshot", async (request) => currentSnapshot(request));
@@ -705,26 +521,15 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
     let authorized = true;
     await serializeControl(async () => {
       if (!(authorized = revalidateControllerSession(session, reply))) return;
-      if (controllerOwner !== undefined) {
-        if (controllerOwner === session.id) {
-          controllerLeaseExpiresAt = now() + controllerLeaseMilliseconds;
-          scheduleControllerExpiry();
-        }
+      if (lease.owner() !== undefined) {
+        lease.extendForOwner(session.id);
         return;
       }
-      if (recoverableControllerSessionId !== undefined) return;
-      grantController(session);
+      if (lease.recoverableSessionId() !== undefined) return;
+      lease.grant(session);
     });
     if (!authorized) return;
-    return reply.send(
-      controllerState(
-        session,
-        controllerOwner,
-        controllerGeneration,
-        controllerLeaseExpiresAt,
-        recoverableControllerSessionId,
-      ),
-    );
+    return reply.send(lease.stateFor(session));
   });
   server.post("/api/v1/controller/recover", async (request, reply) => {
     const session = (request as RequestWithSession).authSession!;
@@ -732,9 +537,9 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
     let recovered = false;
     await serializeControl(async () => {
       if (!(authorized = revalidateControllerSession(session, reply))) return;
-      if (controllerOwner !== undefined || recoverableControllerSessionId !== session.id) return;
+      if (lease.owner() !== undefined || lease.recoverableSessionId() !== session.id) return;
       await restoreReadOnly();
-      grantController(session);
+      lease.grant(session);
       recovered = true;
     });
     if (!authorized) return;
@@ -742,69 +547,36 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
       return reply
         .code(409)
         .send(errorBody("controller_generation_mismatch", "The controller recovery is no longer current."));
-    return reply.send(
-      controllerState(
-        session,
-        controllerOwner,
-        controllerGeneration,
-        controllerLeaseExpiresAt,
-        recoverableControllerSessionId,
-      ),
-    );
+    return reply.send(lease.stateFor(session));
   });
   server.post("/api/v1/controller/takeover", async (request, reply) => {
     const session = (request as RequestWithSession).authSession!;
     if (!revalidateControllerSession(session, reply)) return;
     // Revoke immediately even when an old controller's OPC UA request is still in flight.
-    if (commandInFlight && controllerOwner !== undefined) await revokeControllerState();
+    if (commandInFlight && lease.owner() !== undefined) await lease.revokeState();
     let authorized = true;
     await serializeControl(async () => {
       if (!(authorized = revalidateControllerSession(session, reply))) return;
-      const hadController = controllerOwner !== undefined;
-      if (hadController) await revokeControllerState();
+      const hadController = lease.owner() !== undefined;
+      if (hadController) await lease.revokeState();
       else await restoreReadOnly();
-      grantController(session, hadController);
+      lease.grant(session, hadController);
     });
     if (!authorized) return;
-    return reply.send(
-      controllerState(
-        session,
-        controllerOwner,
-        controllerGeneration,
-        controllerLeaseExpiresAt,
-        recoverableControllerSessionId,
-      ),
-    );
+    return reply.send(lease.stateFor(session));
   });
   server.post("/api/v1/controller/renew", async (request, reply) => {
     const session = (request as RequestWithSession).authSession!;
     const generation = Number(new URL(request.url, config.publicOrigin).searchParams.get("controllerGeneration"));
     return serializeControl(async () => {
       if (!revalidateControllerSession(session, reply)) return;
-      if (
-        !Number.isSafeInteger(generation) ||
-        generation !== controllerGeneration ||
-        controllerOwner !== session.id ||
-        controllerLeaseExpiresAt === undefined ||
-        now() >= controllerLeaseExpiresAt
-      ) {
-        if (
-          controllerOwner === session.id &&
-          controllerLeaseExpiresAt !== undefined &&
-          now() >= controllerLeaseExpiresAt
-        )
-          await revokeControllerState();
+      if ((await lease.renew(session.id, generation)) === "conflict")
         return reply
           .code(409)
           .send(errorBody("controller_generation_mismatch", "The controller lease is no longer current."));
-      }
-      controllerLeaseExpiresAt = now() + controllerLeaseMilliseconds;
-      scheduleControllerExpiry();
       return reply.code(204).send();
     });
   });
-  let commandInFlight = false;
-  let logoutRevokedSession: string | undefined;
   const controllerCommand = async <T>(
     request: FastifyRequest,
     reply: FastifyReply,
@@ -815,25 +587,19 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
       const session = (request as RequestWithSession).authSession!;
       if (!revalidateControllerSession(session, reply)) return;
       const generation = Number(new URL(request.url, config.publicOrigin).searchParams.get("controllerGeneration"));
-      if (controllerOwner === session.id && controllerLeaseExpiresAt !== undefined && now() >= controllerLeaseExpiresAt)
-        await revokeControllerState();
-      if (controllerOwner !== session.id || !Number.isSafeInteger(generation) || generation !== controllerGeneration) {
+      await lease.revokeIfExpired(session.id);
+      if (lease.owner() !== session.id || !Number.isSafeInteger(generation) || generation !== lease.generation()) {
         void reply
           .code(409)
           .send(errorBody("controller_generation_mismatch", "The controller lease is no longer current."));
         return;
       }
-      const controllerCurrent = (): boolean =>
-        authenticator.valid(session.id) &&
-        controllerOwner === session.id &&
-        generation === controllerGeneration &&
-        controllerLeaseExpiresAt !== undefined &&
-        now() < controllerLeaseExpiresAt;
+      const controllerCurrent = (): boolean => lease.isCurrent(session.id, generation);
       commandInFlight = true;
       try {
         const result = await operation(controllerCurrent);
         if (!controllerCurrent()) {
-          if (controllerOwner === session.id) await revokeControllerState();
+          if (lease.owner() === session.id) await lease.revokeState();
           if (connectionChange && logoutRevokedSession !== session.id)
             await disconnectRuntime("Unable to disconnect the runtime after controller loss.");
           if (!reply.sent)
@@ -1000,7 +766,7 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
         const review: CertificateReviewState = {
           id: randomBytes(24).toString("base64url"),
           owner: (request as RequestWithSession).authSession!.id,
-          generation: controllerGeneration,
+          generation: lease.generation(),
           expiresAt: now() + 60_000,
           savedId: id,
           endpoint,
@@ -1052,7 +818,7 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
             !review ||
             review.id !== body.certificateReviewId ||
             review.owner !== (request as RequestWithSession).authSession!.id ||
-            review.generation !== controllerGeneration ||
+            review.generation !== lease.generation() ||
             review.expiresAt <= now() ||
             review.savedId !== id ||
             review.endpoint !== body.endpoint ||
@@ -1262,47 +1028,7 @@ export async function createServer(options: ServerOptions = {}): Promise<WebServ
       "Referrer-Policy": "no-referrer",
       "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
     });
-    const heartbeat = (): void => {
-      if (client.closed) return;
-      if (expireEventClient(client)) return;
-      if (client.paused) return;
-      try {
-        client.paused = !client.response.write(": heartbeat\n\n");
-      } catch {
-        closeEventClient(client);
-      }
-    };
-    const heartbeatHandle = timers.setInterval
-      ? timers.setInterval(heartbeat, SSE_HEARTBEAT_MS)
-      : setInterval(heartbeat, SSE_HEARTBEAT_MS);
-    const client: EventClient = {
-      sessionId: (request as RequestWithSession).authSession!.id,
-      response: reply.raw,
-      queue: [],
-      paused: false,
-      closed: false,
-      heartbeat: heartbeatHandle,
-    };
-    if (typeof client.heartbeat === "object" && client.heartbeat !== null && "unref" in client.heartbeat)
-      (client.heartbeat as NodeJS.Timeout).unref();
-    eventClients.add(client);
-    reply.raw.on("drain", () => flushEventClient(client));
-    client.paused = !client.response.write(": connected\n\n");
-    const oldest = eventHistory[0]?.sequence;
-    if (after === 0) {
-      publishEvent("snapshot-required", { reason: "initial" });
-    } else if (after > sequence || (after < sequence && (oldest === undefined || after < oldest - 1))) {
-      publishEvent("snapshot-required", { reason: "gap" });
-    } else {
-      const replay = eventHistory.filter((event) => event.sequence > after);
-      const latestSnapshotRequired = replay.filter((event) => event.type === "snapshot-required").at(-1);
-      for (const event of replay) {
-        if (event.type !== "snapshot-required" || event === latestSnapshotRequired) sendEvent(client, event);
-      }
-    }
-    const close = (): void => closeEventClient(client);
-    request.raw.on("close", close);
-    reply.raw.on("close", close);
+    streams.subscribe(request.raw, reply.raw, (request as RequestWithSession).authSession!.id, after);
   });
 
   if (hasClientAssets) {

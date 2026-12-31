@@ -415,6 +415,60 @@ describe("application facade", () => {
     expect(browsed).toEqual(["i=85", "i=85"]);
   });
 
+  it("drops a stale shallow-browse index from an old connection", async () => {
+    let releaseOldBrowse!: () => void;
+    const oldBrowse = new Promise<void>((resolve) => {
+      releaseOldBrowse = resolve;
+    });
+    let connections = 0;
+    const opcua = client();
+    opcua.connect = async (request) => {
+      const session = await client().connect(request);
+      connections += 1;
+      return {
+        ...session,
+        browse: async (browseRequest) => {
+          const oldSession = connections === 1;
+          if (oldSession) await oldBrowse;
+          return {
+            nodeId: browseRequest.nodeId,
+            references: oldSession
+              ? [
+                  {
+                    nodeId: "ns=2;s=stale",
+                    browseName: { namespaceIndex: 2, name: "pressure" },
+                    displayName: { text: "pressure" },
+                    nodeClass: "Object",
+                    isForward: true,
+                  },
+                ]
+              : [],
+            status: { name: "Good", value: 0 },
+            requests: 1,
+            truncated: false,
+          };
+        },
+      };
+    };
+    let now = 0;
+    const application = createApplication({
+      clientFactory: () => opcua,
+      savedConnections: store,
+      clock: { now: () => new Date(now) },
+      events: { publish: () => undefined },
+    });
+    await application.connect({ endpointUrl: "opc.tcp://old:4840" });
+    const pendingSearch = application.search("pressure");
+    await Promise.resolve();
+    await application.disconnect();
+    await application.connect({ endpointUrl: "opc.tcp://new:4840" });
+    releaseOldBrowse();
+    await pendingSearch;
+    now = 1_000;
+    const result = await application.search("pressure");
+    expect(result.results.map((candidate) => candidate.nodeId)).toEqual([]);
+  });
+
   it("continues rate-limited shallow browsing when a matching result already exists", async () => {
     let now = 0;
     const browsed: string[] = [];

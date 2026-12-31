@@ -3,7 +3,6 @@ import {
   AccessLevelFlag,
   AttributeIds,
   BinaryStream,
-  BrowseDirection,
   DataType,
   MessageSecurityMode,
   InMemoryCertificateKeyPairProvider,
@@ -21,7 +20,6 @@ import {
 import type {
   ApplicationDescription,
   Argument,
-  BrowseResult,
   ClientMonitoredItem,
   ClientSession,
   ClientSubscription,
@@ -48,7 +46,6 @@ import type {
   OpcUaMutationResult,
   OpcUaReadRequest,
   OpcUaReadResult,
-  OpcUaReference,
   OpcUaSession,
   OpcUaSubscribeRequest,
   OpcUaSubscription,
@@ -63,17 +60,26 @@ import {
   safeAdvertisedUrl,
   projectDataValue,
   projectLocalizedText,
-  projectReference,
   projectStatusCode,
   projectVariant,
 } from "./projection";
+import { browseWithContinuation, MAX_BROWSE_REQUESTS, MAX_REFERENCES_PER_NODE } from "./browsing";
+import {
+  DeadlineExceeded,
+  NodeOpcuaAdapterError,
+  boundedLimit,
+  operationDeadline,
+  positiveBoundedLimit,
+  withDeadline,
+  withDeadlineAt,
+} from "./operations";
+
+export { NodeOpcuaAdapterError } from "./operations";
 
 const DEFAULT_TIMEOUT = 15_000;
 const DEFAULT_METHOD_TIMEOUT = 30_000;
 const DEFAULT_MAX_BROWSE_REQUESTS = 250;
 const DEFAULT_MAX_REFERENCES_PER_NODE = 1_024;
-const MAX_BROWSE_REQUESTS = 250;
-const MAX_REFERENCES_PER_NODE = 10_000;
 const MAX_VARIANT_ARRAY_LENGTH = 1_024;
 const MAX_VARIANT_DIMENSIONS = 1_024;
 const VALUE_ATTRIBUTE = AttributeIds.Value;
@@ -81,71 +87,12 @@ const MIN_INT64 = -(1n << 63n);
 const MAX_INT64 = (1n << 63n) - 1n;
 const MAX_UINT64 = (1n << 64n) - 1n;
 
-class DeadlineExceeded extends Error {}
-
-export class NodeOpcuaAdapterError extends Error {
-  constructor(
-    readonly code:
-      | "invalid_request"
-      | "not_connected"
-      | "discovery_failed"
-      | "connection_failed"
-      | "server_certificate_required"
-      | "endpoint_not_found"
-      | "operation_failed",
-    message: string,
-  ) {
-    super(message);
-    this.name = "NodeOpcuaAdapterError";
-  }
-}
-
 export interface NodeOpcuaAdapterOptions extends OpcUaClientOptions {
   outboundPolicy?: OutboundPolicy;
   resolveClientIdentity?: (
     certificateReference: string,
     keyReference: string,
   ) => Promise<{ certificate: Buffer; privateKey: KeyObject }>;
-}
-
-function withDeadline<T>(operation: Promise<T>, milliseconds: number): Promise<T> {
-  if (!Number.isFinite(milliseconds) || milliseconds <= 0) {
-    return Promise.reject(new NodeOpcuaAdapterError("invalid_request", "The operation deadline is invalid."));
-  }
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new DeadlineExceeded()), milliseconds);
-  });
-  return Promise.race([operation, deadline]).finally(() => {
-    if (timer) clearTimeout(timer);
-  });
-}
-
-function operationDeadline(milliseconds: number): number {
-  if (!Number.isFinite(milliseconds) || milliseconds <= 0) {
-    throw new NodeOpcuaAdapterError("invalid_request", "The operation deadline is invalid.");
-  }
-  return Date.now() + milliseconds;
-}
-
-function withDeadlineAt<T>(operation: Promise<T>, deadline: number): Promise<T> {
-  const remaining = deadline - Date.now();
-  return remaining > 0 ? withDeadline(operation, remaining) : Promise.reject(new DeadlineExceeded());
-}
-
-function boundedLimit(value: number | undefined, fallback: number, maximum: number): number {
-  if (value === undefined) return fallback;
-  if (!Number.isInteger(value) || value < 0 || value > maximum) {
-    throw new NodeOpcuaAdapterError("invalid_request", "The requested operation bound is invalid.");
-  }
-  return value;
-}
-
-function positiveBoundedLimit(value: number | undefined, fallback: number, maximum: number): number {
-  const limit = boundedLimit(value, fallback, maximum);
-  if (limit < 1) throw new NodeOpcuaAdapterError("invalid_request", "The requested operation bound is invalid.");
-  return limit;
 }
 
 function timeout(options: NodeOpcuaAdapterOptions, key: keyof NodeOpcuaAdapterOptions, fallback: number): number {
@@ -439,14 +386,6 @@ function variantInput(value: OpcUaVariant): Variant {
   }
 }
 
-function browseDirection(value: OpcUaBrowseRequest["direction"]): BrowseDirection {
-  return value === "inverse"
-    ? BrowseDirection.Inverse
-    : value === "both"
-      ? BrowseDirection.Both
-      : BrowseDirection.Forward;
-}
-
 class NodeOpcuaSubscription implements OpcUaSubscription {
   private active = true;
 
@@ -500,66 +439,13 @@ class NodeOpcuaSession implements OpcUaSession {
 
   async browse(request: OpcUaBrowseRequest): Promise<OpcUaBrowseResult> {
     this.ensureOpen();
-    return this.withBrowseLock(() => this.browseLocked(request));
-  }
-
-  private async browseLocked(request: OpcUaBrowseRequest): Promise<OpcUaBrowseResult> {
-    const maxRequests = boundedLimit(request.maxRequests, this.owner.maxBrowseRequests, MAX_BROWSE_REQUESTS) || 1;
-    const maxReferencesPerNode = positiveBoundedLimit(
-      request.maxReferencesPerNode,
-      this.owner.maxReferencesPerNode,
-      MAX_REFERENCES_PER_NODE,
+    return this.withBrowseLock(() =>
+      browseWithContinuation(this.session, request, {
+        maxRequests: this.owner.maxBrowseRequests,
+        maxReferencesPerNode: this.owner.maxReferencesPerNode,
+        timeout: this.owner.browseTimeout,
+      }),
     );
-    const description = {
-      nodeId: request.nodeId,
-      browseDirection: browseDirection(request.direction),
-      includeSubtypes: request.includeSubtypes ?? true,
-      nodeClassMask: request.nodeClassMask ?? 0,
-      resultMask: 0x3f,
-      ...(request.referenceTypeId ? { referenceTypeId: request.referenceTypeId } : {}),
-    };
-    const previousLimit = this.session.requestedMaxReferencesPerNode;
-    this.session.requestedMaxReferencesPerNode = maxReferencesPerNode;
-
-    let requests = 0;
-    let result: BrowseResult;
-    let truncated = false;
-    const references: OpcUaReference[] = [];
-    const appendReferences = (rawReferences: typeof result.references): void => {
-      const remaining = MAX_REFERENCES_PER_NODE - references.length;
-      references.push(...(rawReferences ?? []).slice(0, remaining).map(projectReference));
-      if ((rawReferences?.length ?? 0) > remaining) truncated = true;
-    };
-    try {
-      result = await withDeadline(this.session.browse(description), this.owner.browseTimeout);
-      requests += 1;
-      appendReferences(result.references);
-      while (
-        result.continuationPoint?.length &&
-        requests < maxRequests &&
-        references.length < MAX_REFERENCES_PER_NODE
-      ) {
-        result = await withDeadline(this.session.browseNext(result.continuationPoint, false), this.owner.browseTimeout);
-        requests += 1;
-        appendReferences(result.references);
-      }
-      if (result.continuationPoint?.length) {
-        truncated = true;
-        await withDeadline(this.session.browseNext(result.continuationPoint, true), this.owner.browseTimeout);
-      }
-      return {
-        nodeId: request.nodeId,
-        references,
-        status: projectStatusCode(result.statusCode),
-        requests,
-        truncated,
-      };
-    } catch (error) {
-      if (error instanceof NodeOpcuaAdapterError) throw error;
-      throw new NodeOpcuaAdapterError("operation_failed", "The OPC UA browse operation failed.");
-    } finally {
-      this.session.requestedMaxReferencesPerNode = previousLimit;
-    }
   }
 
   async read(request: OpcUaReadRequest): Promise<OpcUaReadResult>;
