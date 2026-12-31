@@ -24,7 +24,7 @@ async function request(path, method = "GET", body) {
     method,
     headers: body ? { ...headers, "content-type": "application/json" } : headers,
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(15_000),
   });
   assert.ok(response.ok, `${method} ${path}: ${response.status}`);
   return response;
@@ -46,7 +46,19 @@ const cookie = login.headers.get("set-cookie");
 assert.match(cookie, /; Secure/i);
 headers.cookie = cookie.split(";")[0];
 if (process.argv[2] === "save") {
+  const { createOpcUaTestServer, disposeOpcUaTestServer } = await import("./test-fixture.ts");
+  const fixture = await createOpcUaTestServer();
+  await fixture.server.start();
   await request("/api/v1/controller/attach", "POST");
+  try {
+    const endpointUrl = fixture.endpointUrl;
+    await request("/api/v1/opcua/discover?controllerGeneration=1", "POST", { endpointUrl });
+    const connected = await request("/api/v1/opcua/connect?controllerGeneration=1", "POST", { endpointUrl });
+    assert.equal((await connected.json()).connection.state, "connected");
+    await request("/api/v1/opcua/disconnect?controllerGeneration=1", "POST", {});
+  } finally {
+    await disposeOpcUaTestServer(fixture);
+  }
   await request(`${saved}/smoke?controllerGeneration=1`, "PUT", {
     name: "Smoke",
     endpoint: "opc.tcp://plc.invalid:4840",

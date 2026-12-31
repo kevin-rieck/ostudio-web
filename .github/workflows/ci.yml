@@ -65,9 +65,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker compose config --quiet
-      - run: docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
       - run: docker build --build-arg VERSION=0.1.0-alpha.1 -t "$IMAGE" .
       - run: bash scripts/smoke-container.sh "$IMAGE"
+      - name: Verify the Compose stack over local HTTPS
+        env:
+          OSTUDIO_PUBLIC_ORIGIN: https://localhost
+        run: |
+          docker tag "$IMAGE" ghcr.io/kevin-rieck/ostudio-web:0.1.0-alpha.1
+          umask 077
+          mkdir data certs secrets
+          openssl rand -hex 32 > secrets/admin_password.txt
+          chmod 400 secrets/admin_password.txt
+          sudo chown 1000:1000 data certs secrets/admin_password.txt
+          trap 'docker compose down -v' EXIT
+          docker compose up -d --wait --wait-timeout 90
+          curl --retry 10 --retry-connrefused --retry-all-errors --retry-delay 2 -kfsS https://localhost/health/ready | jq -e '.status == "ready"'
       - run: docker save "$IMAGE" -o ${{ matrix.arch }}.tar
       - uses: actions/upload-artifact@v7
         with:

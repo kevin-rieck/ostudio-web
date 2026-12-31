@@ -42,7 +42,8 @@ services:
     secrets:
       - admin_password
     networks:
-      - frontend
+      frontend:
+        ipv4_address: 172.28.0.3
 
   caddy:
     image: caddy:2

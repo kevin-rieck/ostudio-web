@@ -23,8 +23,14 @@ secrets/admin_password.txt    Readable only by UID/GID 1000
 
 - Linux Docker Engine with the `docker compose` plugin. Download `compose.yaml` and `Caddyfile` from the same release into an empty directory.
 - A DNS record pointing your host name (e.g. `studio.example.com`) at the host.
-- Ports 80 and 443 reachable from the Automation Engineers' browsers, and from
-  the internet if you want Caddy's automatic certificate issuance.
+- Ports 80 and 443 available on the host. For isolated networks, configure the internal TLS issuer below before starting.
+
+For private alpha access, ask the package owner for read permission and sign in to GHCR before pulling. Use a GitHub personal access token (classic) with `read:packages` at the password prompt. Do not put this token in `.env` or the admin password file.
+
+```sh
+docker login ghcr.io -u YOUR_GITHUB_USERNAME
+docker compose version
+```
 
 ## Configure
 
@@ -74,8 +80,7 @@ Sign in at `https://studio.example.com/` as `admin` with the generated password 
 ## TLS modes
 
 - **Automatic HTTPS (default):** with a public host name and open ports
-  80/443, Caddy obtains and renews a certificate from a public ACME
-  certificate authority.
+  80/443, Caddy attempts public ACME issuance. This does not work with the loopback binding. Use an internal issuer or existing certificates for the alpha.
 - **Isolated plant network:** when the host name is only resolvable internally,
   make the site block use Caddy's internal issuer instead:
 
@@ -137,7 +142,7 @@ concurrent writers of the same file.
 ### Admin password rotation
 
 Replace `secrets/admin_password.txt` (keep owner `1000:1000`, mode `400`), then
-restart the service. The new password applies at the next startup; the restart
+recreate the service to pick up the replacement file. The new password applies at the next startup; the restart
 also ends all active browser sessions because sessions are kept in memory.
 
 ```sh

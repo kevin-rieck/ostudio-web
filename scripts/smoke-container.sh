@@ -2,6 +2,8 @@
 # Use only disposable volumes and loopback inside the production container.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
+cd "$(dirname "$0")/.."
+fixture="$(pwd -W 2>/dev/null || pwd)/packages/node-opcua-adapter/src/test-fixture.ts"
 engine=${CONTAINER_ENGINE:-docker}
 image=${1:?usage: bash scripts/smoke-container.sh IMAGE}
 name=ostudio-smoke-$$-$RANDOM
@@ -18,8 +20,10 @@ trap cleanup EXIT
 for phase in save reload; do
   "$engine" run -d --name "$name" --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges -v "$name-data:/data" -v "$name-certs:/certs:ro" \
+    --mount "type=bind,src=$fixture,dst=/app/test-fixture.ts,ro" \
     -e OSTUDIO_PUBLIC_ORIGIN=https://studio.invalid -e OSTUDIO_ADMIN_PASSWORD_FILE=/data/password "$image"
-  if ! "$engine" exec -i "$name" node --input-type=module - "$phase" < "$(dirname "$0")/smoke-container.mjs"; then
+  if ! "$engine" exec -i -e TMPDIR=/data -e XDG_CONFIG_HOME=/data/fixture "$name" \
+    node --input-type=module - "$phase" < scripts/smoke-container.mjs; then
     "$engine" logs --tail 20 "$name"
     exit 1
   fi
