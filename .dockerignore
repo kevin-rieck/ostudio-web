@@ -1,0 +1,17 @@
+# Allow only the workspace inputs; exclude operator data, credentials and Git history.
+**
+!.npmrc
+!package.json
+!package-lock.json
+!tsconfig.base.json
+!apps/
+!apps/**
+!packages/
+!packages/**
+**/node_modules
+**/dist
+**/.env*
+**/*.pem
+**/*.key
+**/*.pfx
+**/*.crt

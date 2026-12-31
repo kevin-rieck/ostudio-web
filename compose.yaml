@@ -1,0 +1,84 @@
+# OPC UA Studio Web — hardened reference deployment.
+# Operator guide: docs/deployment.md. Requires Docker Engine with the compose plugin.
+#
+# Configure first:
+#   1. Create a .env file next to this file with OSTUDIO_PUBLIC_ORIGIN=https://studio.example.com
+#   2. Create the admin password secret (see docs/deployment.md).
+
+services:
+  ostudio:
+    image: ghcr.io/kevin-rieck/ostudio-web:0.1.0-alpha.1
+    restart: unless-stopped
+    # The image runs as a fixed non-root identity; stated explicitly so a
+    # misconfigured engine cannot silently run it as root.
+    user: "1000:1000"
+    stop_grace_period: 20s
+    # Slice-14 hardening: read-only root filesystem; the server writes only to /data.
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      NODE_ENV: production
+      # The browser-facing origin Caddy serves. Must be https:// in production.
+      OSTUDIO_PUBLIC_ORIGIN: ${OSTUDIO_PUBLIC_ORIGIN:?Set OSTUDIO_PUBLIC_ORIGIN in .env, e.g. https://studio.example.com}
+      # Trust proxy headers only from Caddy on the fixed subnet of the
+      # "frontend" network below. Only containers on that network can reach
+      # this service because it publishes no ports.
+      OSTUDIO_TRUSTED_PROXY_CIDRS: 172.28.0.2/32
+      # Read at startup only; rotate via docs/deployment.md.
+      OPCUA_STUDIO_ADMIN_PASSWORD_FILE: /run/secrets/admin_password
+      # Optional outbound allowlists. Uncomment and fill to restrict OPC UA
+      # destinations. Invalid or empty values prevent startup, so keep them
+      # unset while unused.
+      # OSTUDIO_OPCUA_ALLOWED_HOSTS: opcua-server.plant.example.com
+      # OSTUDIO_OPCUA_ALLOWED_ADDRESSES: 10.0.0.0/8
+    volumes:
+      # Durable Saved Connections (/data/saved-connections.json). Host directory
+      # must be writable by UID/GID 1000.
+      - ./data:/data
+      # PEM Client Certificates and unencrypted PEM private keys, read-only.
+      # Separate files with .pem, .crt, or .key extensions.
+      - ./certs:/certs:ro
+    secrets:
+      - admin_password
+    networks:
+      frontend:
+        ipv4_address: 172.28.0.3
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "${STUDIO_BIND_IP:-127.0.0.1}:80:80"
+      - "${STUDIO_BIND_IP:-127.0.0.1}:443:443"
+    environment:
+      # Site address for the Caddyfile; the same origin the server expects.
+      OSTUDIO_PUBLIC_ORIGIN: ${OSTUDIO_PUBLIC_ORIGIN:?Set OSTUDIO_PUBLIC_ORIGIN in .env, e.g. https://studio.example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # TLS certificates/keys from the automatic HTTPS issuer. Keep across restarts.
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      ostudio:
+        condition: service_healthy
+    networks:
+      frontend:
+        ipv4_address: 172.28.0.2
+
+secrets:
+  admin_password:
+    # Must be owned 1000:1000, mode 400, at least 12 characters.
+    file: ./secrets/admin_password.txt
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  # Fixed subnet so OSTUDIO_TRUSTED_PROXY_CIDRS stays exact. If this subnet
+  # collides with an existing Docker network, change both together.
+  frontend:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/29

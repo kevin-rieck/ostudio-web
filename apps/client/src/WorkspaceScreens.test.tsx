@@ -180,4 +180,59 @@ describe("ServerExplorer Address Space", () => {
     expect(observer).toContain('aria-label="Expand Root (i=84)" aria-expanded="false" disabled=""');
     expect(observer).toContain("Address Space nodes will appear when the Controller browses.");
   });
+
+  it("uses a distinct SVG for every node class", () => {
+    const nodeClasses = [
+      "Object",
+      "Variable",
+      "Method",
+      "View",
+      "DataType",
+      "ReferenceType",
+      "ObjectType",
+      "VariableType",
+      "Unspecified",
+    ] as const;
+    const html = renderToStaticMarkup(
+      <ServerExplorer
+        snapshot={{
+          ...snapshot,
+          connection: { state: "connected" },
+          browsed: {
+            nodeId: "i=84",
+            status: { name: "Good", value: 0 },
+            requests: 1,
+            truncated: false,
+            references: nodeClasses.map((nodeClass) => ({
+              nodeId: `ns=1;s=${nodeClass}`,
+              browseName: { namespaceIndex: 1, name: nodeClass },
+              displayName: { text: nodeClass },
+              nodeClass,
+              isForward: true,
+            })),
+          },
+        }}
+        resynchronizing={false}
+        working={false}
+        searchQuery=""
+        onSearchQuery={() => undefined}
+        onBrowse={async () => undefined}
+        onSearch={() => undefined}
+        onInspect={() => undefined}
+        onAdd={() => undefined}
+        onRemove={() => undefined}
+        onCopyError={() => undefined}
+      />,
+    );
+    const icons = new Map(
+      [...html.matchAll(/<svg class="node-class-icon" data-node-class="([^"]+)"[^>]*>(.*?)<\/svg>/g)].map((match) => [
+        match[1]!,
+        match[2]!,
+      ]),
+    );
+    expect([...icons.keys()].sort()).toEqual([...nodeClasses].sort());
+    expect(new Set(icons.values()).size).toBe(nodeClasses.length);
+    for (const nodeClass of nodeClasses) expect(html).toContain(`data-node-info="${nodeClass}"`);
+    expect(html).not.toContain("<span>·");
+  });
 });

@@ -13,6 +13,11 @@ import {
   type Snapshot,
 } from "@ostudio/contracts";
 import { savedSecretForTarget, type SavedConnectionSecret } from "./saved-connection-secret.js";
+import {
+  browserSynchronizationEnvironment,
+  createSessionSynchronization,
+  type SessionSynchronization,
+} from "./session-synchronization.js";
 
 const api = createApiClient();
 
@@ -98,7 +103,6 @@ export function App() {
   const [endpointUrl, setEndpointUrl] = useState("");
   const [workspaceLocation, setWorkspaceLocation] = useState(window.location.hash || "#connections");
   const [savedConnections, setSavedConnections] = useState<SavedConnection[]>([]);
-  const savedConnectionsRevision = useRef(0);
   const [storageMode, setStorageMode] = useState<"durable" | "ephemeral">("durable");
   const [savedDraft, setSavedDraft] = useState<SavedConnection>(emptySavedConnection);
   const [mounted, setMounted] = useState<MountedCredentialInventory>({ certificates: [], keys: [] });
@@ -124,16 +128,7 @@ export function App() {
   const [working, setWorking] = useState(false);
   const [signOutMessage, setSignOutMessage] = useState<string>();
   const authenticationRevision = useRef(0);
-  const eventStreamHealthy = useRef(false);
-  const sessionControls = useRef<
-    | {
-        setGeneration(generation: number): void;
-        startRenewal(): void;
-        refreshSnapshot(): Promise<Snapshot | undefined>;
-        stop(): void;
-      }
-    | undefined
-  >(undefined);
+  const synchronization = useRef<SessionSynchronization | undefined>(undefined);
 
   useEffect(() => {
     const updateLocation = (): void => setWorkspaceLocation(window.location.hash || "#connections");
@@ -152,182 +147,30 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    eventStreamHealthy.current = false;
     if (!authenticated) return;
-    let stopped = false;
-    let connecting = false;
-    let reconnectRequested = false;
-    let source: EventSource | undefined;
-    let renewTimer: number | undefined;
-    let retryTimer: number | undefined;
-    let controllerGeneration: number | undefined;
-    let snapshotRevision = 0;
-    let interruptionRevision = 0;
-    let refreshPromise: Promise<Snapshot | undefined> | undefined;
-    const stopRenewal = (): void => {
-      if (renewTimer !== undefined) window.clearInterval(renewTimer);
-      renewTimer = undefined;
-    };
-    const markValuesStale = (): void => {
-      interruptionRevision += 1;
-      setResynchronizing(true);
-    };
-    const refreshSnapshot = (): Promise<Snapshot | undefined> => {
-      snapshotRevision += 1;
-      if (refreshPromise) return refreshPromise;
-      const protectedRefresh = <T,>(request: Promise<T>): Promise<T> =>
-        request.catch((error: unknown) => {
-          if (!stopped && error instanceof ApiClientError && error.status === 401) {
-            endAuthentication("Your session has ended. Sign in again.");
-          }
-          throw error;
-        });
-      const refresh = async (): Promise<Snapshot | undefined> => {
-        while (!stopped) {
-          const revision = snapshotRevision;
-          const interruption = interruptionRevision;
-          const savedRevision = savedConnectionsRevision.current;
-          const [current, report, saved, inventory] = await Promise.all([
-            protectedRefresh(api.getSnapshot()),
-            protectedRefresh(api.getDiagnosticReport()),
-            protectedRefresh(api.listSavedConnections()),
-            protectedRefresh(api.listMountedCredentials()),
-          ]);
-          if (stopped) return current;
-          if (interruption !== interruptionRevision) continue;
-          setDiagnostics(report);
-          setMounted(inventory);
-          if (savedRevision === savedConnectionsRevision.current) {
+    const session = createSessionSynchronization({
+      api,
+      environment: browserSynchronizationEnvironment,
+      callbacks: {
+        onSnapshot: acceptSnapshot,
+        onControllerAdopted: (controller) => setSnapshot((current) => current && { ...current, controller }),
+        onResynchronizingChanged: setResynchronizing,
+        onAuthenticationEnded: endAuthentication,
+        onResynchronized: ({ diagnostics, mounted, saved }) => {
+          setDiagnostics(diagnostics);
+          setMounted(mounted);
+          if (saved) {
             setSavedConnections(saved.savedConnections);
             setStorageMode(saved.mode);
           }
-          acceptSnapshot(current);
-          if (eventStreamHealthy.current && navigator.onLine) setResynchronizing(false);
-          controllerGeneration = current.controller.controllerGeneration;
-          if (current.controller.role === "controller") startRenewal();
-          else stopRenewal();
-          if (revision === snapshotRevision) return current;
-        }
-      };
-      refreshPromise = refresh().finally(() => {
-        refreshPromise = undefined;
-      });
-      return refreshPromise;
-    };
-    const startRenewal = (): void => {
-      if (controllerGeneration === undefined || renewTimer !== undefined) return;
-      renewTimer = window.setInterval(() => {
-        void api.renewControllerLease(controllerGeneration!).catch(() => {
-          if (stopped) return;
-          stopRenewal();
-          markValuesStale();
-          void refreshSnapshot().catch(() => undefined);
-        });
-      }, 5_000);
-    };
-    const retry = (): void => {
-      if (!stopped && retryTimer === undefined)
-        retryTimer = window.setTimeout(() => {
-          retryTimer = undefined;
-          void connectEvents();
-        }, 1_000);
-    };
-    const connectEvents = async (): Promise<void> => {
-      if (stopped) return;
-      if (connecting) {
-        reconnectRequested = true;
-        return;
-      }
-      connecting = true;
-      interruptionRevision += 1;
-      eventStreamHealthy.current = false;
-      source?.close();
-      source = undefined;
-      try {
-        const current = await refreshSnapshot();
-        if (stopped || !current) return;
-        const eventSource = new EventSource(`/api/v1/events?afterSequence=${current.sequence}`);
-        source = eventSource;
-        eventSource.onopen = () => {
-          if (source !== eventSource) return;
-          eventStreamHealthy.current = true;
-          void refreshSnapshot().catch(retry);
-        };
-        eventSource.onmessage = (event) => {
-          if (source !== eventSource) return;
-          const envelope = JSON.parse(event.data) as { type: string; payload: { reason?: string } };
-          if (envelope.type === "snapshot-required" && envelope.payload.reason === "gap") markValuesStale();
-          void refreshSnapshot().catch(() => {
-            if (stopped) return;
-            markValuesStale();
-            retry();
-          });
-        };
-        eventSource.onerror = () => {
-          if (source !== eventSource) return;
-          eventSource.close();
-          source = undefined;
-          eventStreamHealthy.current = false;
-          markValuesStale();
-          retry();
-        };
-      } catch {
-        retry();
-      } finally {
-        connecting = false;
-        if (reconnectRequested) {
-          reconnectRequested = false;
-          void connectEvents();
-        }
-      }
-    };
-    const onOffline = (): void => {
-      eventStreamHealthy.current = false;
-      markValuesStale();
-      source?.close();
-      source = undefined;
-      retry();
-    };
-    const onOnline = (): void => {
-      eventStreamHealthy.current = false;
-      markValuesStale();
-      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
-      retryTimer = undefined;
-      void connectEvents();
-    };
-    window.addEventListener("offline", onOffline);
-    window.addEventListener("online", onOnline);
-    sessionControls.current = {
-      setGeneration: (generation) => {
-        controllerGeneration = generation;
+        },
       },
-      startRenewal,
-      refreshSnapshot,
-      stop,
+    });
+    synchronization.current = session;
+    return () => {
+      session.stop();
+      if (synchronization.current === session) synchronization.current = undefined;
     };
-    void api
-      .attachController()
-      .then((controller) => {
-        if (stopped) return;
-        controllerGeneration = controller.controllerGeneration;
-        if (controller.role === "controller") startRenewal();
-        void connectEvents();
-      })
-      .catch(() => {
-        void connectEvents();
-      });
-    function stop(): void {
-      if (stopped) return;
-      stopped = true;
-      eventStreamHealthy.current = false;
-      source?.close();
-      stopRenewal();
-      window.removeEventListener("offline", onOffline);
-      window.removeEventListener("online", onOnline);
-      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
-      sessionControls.current = undefined;
-    }
-    return stop;
   }, [authenticated]);
 
   function acceptSnapshot(next: Snapshot): void {
@@ -341,7 +184,8 @@ export function App() {
   }
 
   function endAuthentication(reason?: string): void {
-    sessionControls.current?.stop();
+    synchronization.current?.stop();
+    synchronization.current = undefined;
     authenticationRevision.current += 1;
     setAuthenticated(false);
     setPassword("");
@@ -517,7 +361,7 @@ export function App() {
           snapshot!.controller.controllerGeneration,
         ),
       );
-      savedConnectionsRevision.current += 1;
+      synchronization.current?.markSavedConnectionsChanged();
       setSavedSecret(undefined);
       setSavedDraft((current) => ({
         ...current,
@@ -542,7 +386,7 @@ export function App() {
     if (!window.confirm("Delete this Saved Connection?")) return;
     await withWorking(async (wait) => {
       await wait(api.deleteSavedConnection(id, snapshot!.controller.controllerGeneration));
-      savedConnectionsRevision.current += 1;
+      synchronization.current?.markSavedConnectionsChanged();
       setSavedConnections((current) => current.filter((connection) => connection.id !== id));
       if (savedDraft.id === id) newSaved();
       setSelectedConnectionId(undefined);
@@ -596,7 +440,7 @@ export function App() {
   async function search(): Promise<void> {
     await withWorking(async (wait) => {
       await wait(api.searchAddressSpace({ query: searchQuery }, snapshot!.controller.controllerGeneration));
-      if (sessionControls.current) await wait(sessionControls.current.refreshSnapshot());
+      if (synchronization.current) await wait(synchronization.current.refreshSnapshot());
       clearResynchronizing();
     }, "Address Space Search failed.");
   }
@@ -629,18 +473,14 @@ export function App() {
   async function recoverControl(): Promise<void> {
     await withWorking(async (wait) => {
       const controller = await wait(api.recoverController());
-      sessionControls.current?.setGeneration(controller.controllerGeneration);
-      setSnapshot((current) => current && { ...current, controller });
-      sessionControls.current?.startRenewal();
+      synchronization.current?.adoptController(controller);
     }, "Control recovery failed.");
   }
 
   async function takeOver(): Promise<void> {
     await withWorking(async (wait) => {
       const controller = await wait(api.takeOverController());
-      sessionControls.current?.setGeneration(controller.controllerGeneration);
-      setSnapshot((current) => current && { ...current, controller });
-      sessionControls.current?.startRenewal();
+      synchronization.current?.adoptController(controller);
     }, "Control transfer failed.");
   }
 
@@ -680,7 +520,7 @@ export function App() {
     />
   );
   const clearResynchronizing = (): void => {
-    if (eventStreamHealthy.current && navigator.onLine) setResynchronizing(false);
+    synchronization.current?.clearResynchronizing();
   };
 
   return (

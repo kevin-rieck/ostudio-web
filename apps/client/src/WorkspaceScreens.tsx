@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type {
   AddressSpaceNode,
+  AddressSpaceReference,
   BrowseResult,
   DiscoveredEndpoint,
   EndpointDiscoveryResult,
@@ -368,6 +369,81 @@ const maxTreeRows = 500;
 type BranchView = { root: string; nodeId: string };
 type BrowseNavigation = { view: BranchView; history: BranchView[] };
 
+function NodeClassIcon({ nodeClass = "Unspecified" }: { nodeClass?: AddressSpaceReference["nodeClass"] }) {
+  const paths: Record<AddressSpaceReference["nodeClass"], ReactNode> = {
+    Object: (
+      <>
+        <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" />
+        <path d="m4 7.5 8 4.5 8-4.5M12 12v9" />
+      </>
+    ),
+    Variable: (
+      <>
+        <path d="m12 3 9 9-9 9-9-9 9-9Z" />
+        <path d="M6 12h3l2-4 3 8 2-4h2" />
+      </>
+    ),
+    Method: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="m10 8 6 4-6 4V8Z" />
+      </>
+    ),
+    View: (
+      <>
+        <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" />
+        <circle cx="12" cy="12" r="2.5" />
+      </>
+    ),
+    DataType: (
+      <>
+        <rect x="4" y="4" width="16" height="16" rx="2" />
+        <path d="M8 8h8M12 8v8" />
+      </>
+    ),
+    ReferenceType: (
+      <>
+        <circle cx="6" cy="6" r="3" />
+        <circle cx="18" cy="18" r="3" />
+        <path d="m8.5 8.5 7 7M12 15.5h3.5V12" />
+      </>
+    ),
+    ObjectType: (
+      <>
+        <path d="m12 3 7 4v7l-7 4-7-4V7l7-4Z" />
+        <path d="m5 7 7 4 7-4M12 11v7M5 18l7 4 7-4" />
+      </>
+    ),
+    VariableType: (
+      <>
+        <path d="m12 3 9 9-9 9-9-9 9-9Z" />
+        <circle cx="12" cy="12" r="3" />
+      </>
+    ),
+    Unspecified: (
+      <>
+        <circle cx="12" cy="12" r="9" strokeDasharray="3 3" />
+        <path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.8.4-1 1-1 1.7M12 16h.01" />
+      </>
+    ),
+  };
+  return (
+    <svg
+      className="node-class-icon"
+      data-node-class={nodeClass}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {paths[nodeClass]}
+    </svg>
+  );
+}
+
 export function ServerExplorer(props: ExplorerProps) {
   const { snapshot, selectedNodeId, working } = props;
   const snapshotBranch = snapshot?.browsed;
@@ -449,6 +525,7 @@ export function ServerExplorer(props: ExplorerProps) {
         break;
       }
       rowsRemaining -= 1;
+      const label = reference.displayName.text ?? reference.browseName.name ?? reference.nodeId;
       const variable = reference.nodeClass === "Variable";
       const method = reference.nodeClass === "Method";
       const open = expanded.includes(reference.nodeId);
@@ -474,12 +551,14 @@ export function ServerExplorer(props: ExplorerProps) {
             <button
               type="button"
               className="secondary node-choice tree-node"
+              data-node-info={reference.nodeClass}
+              aria-label={`${label} · ${reference.nodeClass}`}
               aria-pressed={variable ? props.selectedNodeId === reference.nodeId : undefined}
               disabled={working || method || (!controller && !variable)}
               onClick={() => navigate(reference.nodeId, variable)}
             >
-              {reference.displayName.text ?? reference.browseName.name ?? reference.nodeId}{" "}
-              <span>· {reference.nodeClass}</span>
+              <NodeClassIcon nodeClass={reference.nodeClass} />
+              {label}
             </button>
           </div>
           {method && <p className="muted tree-note">Method Calls are not available in the web app.</p>}
@@ -643,9 +722,12 @@ export function ServerExplorer(props: ExplorerProps) {
                     <button
                       type="button"
                       className="secondary node-choice tree-node"
+                      data-node-info="Object"
+                      aria-label={`${rootName} · Object`}
                       disabled={working || (!controller && !branches[root])}
                       onClick={toggleRoot}
                     >
+                      <NodeClassIcon nodeClass="Object" />
                       {rootName}
                     </button>
                   </div>
@@ -690,8 +772,8 @@ export function ServerExplorer(props: ExplorerProps) {
                             window.location.hash = "#address-space";
                           }}
                         >
-                          <span className="result-icon" aria-hidden="true">
-                            {match.nodeClass === "Variable" ? "◈" : match.nodeClass === "Method" ? "▷" : "▦"}
+                          <span className="result-icon">
+                            <NodeClassIcon nodeClass={match.nodeClass} />
                           </span>
                           <span className="result-title">
                             {match.displayName ?? match.browseName ?? match.nodeId}

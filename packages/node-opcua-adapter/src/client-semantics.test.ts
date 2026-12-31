@@ -467,24 +467,25 @@ describe("node-opcua client semantics", () => {
     const completionBefore = fixture.delayedCompletions;
     const originalMinimumTransactionTimeout = ClientSecureChannelLayer.minTransactionTimeout;
     expect(originalMinimumTransactionTimeout).toBe(5_000);
-    ClientSecureChannelLayer.minTransactionTimeout = 20;
     try {
       await client.connect(fixture.endpointUrl);
       session = await client.createSession();
+      // Keep the SDK's five-second floor for session setup and teardown.
+      ClientSecureChannelLayer.minTransactionTimeout = 20;
       const pendingCall = session.call({
         objectId: "ns=1;s=SemanticsMethods",
         methodId: fixture.delayedMethod.nodeId,
         inputArguments: [],
       });
+      await expect(pendingCall).rejects.toThrow(/Transaction has timed out.*CallRequest/);
       await waitFor(() => fixture.delayedInvocations === invocationBefore + 1);
-      await expect(pendingCall).rejects.toThrow();
       expect(fixture.delayedCompletions).toBe(completionBefore);
       await waitFor(() => fixture.delayedCompletions === completionBefore + 1);
       expect(client.reconnectOnFailure).toBe(false);
     } finally {
+      ClientSecureChannelLayer.minTransactionTimeout = originalMinimumTransactionTimeout;
       await session?.close().catch(() => undefined);
       await stopClient(client);
-      ClientSecureChannelLayer.minTransactionTimeout = originalMinimumTransactionTimeout;
     }
   });
 

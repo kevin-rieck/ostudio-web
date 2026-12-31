@@ -19,7 +19,8 @@ export default defineConfig({
       OSTUDIO_PUBLIC_ORIGIN: "http://127.0.0.1:8080",
     },
     url: "http://127.0.0.1:8080/health/live",
-    reuseExistingServer: !process.env.CI,
+    // The live suite clears Saved Connections. Never reuse an operator's server.
+    reuseExistingServer: false,
     timeout: 120_000,
   },
   projects: [

@@ -20,6 +20,8 @@ describe("Session Trend transport", () => {
     await fixture.server.start();
     const application = createApplication({
       clientFactory: createNodeOpcuaAdapter,
+      // Test metadata transport without racing the one-second production browse throttle.
+      config: { shallowBrowseIntervalMilliseconds: 1 },
       savedConnections: { list: async () => [], save: async () => {}, remove: async () => {} },
       clock: { now: () => new Date() },
       events: { publish: () => {} },
