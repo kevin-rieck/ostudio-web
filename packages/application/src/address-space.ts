@@ -34,6 +34,7 @@ export interface AddressSpace {
   stopPendingBrowse(): void;
   lookup(nodeId: string): SearchCandidate | undefined;
   browse(request: OpcUaBrowseRequest, showInExplorer: boolean): Promise<OpcUaBrowseResult>;
+  browseForMetadata(request: OpcUaBrowseRequest): Promise<OpcUaBrowseResult | undefined>;
   search(query: string, candidates?: SearchCandidate[]): Promise<SearchSnapshot>;
 }
 
@@ -212,6 +213,33 @@ export function createAddressSpace(options: AddressSpaceOptions): AddressSpace {
     return result;
   };
 
+  /**
+   * Rate-limited browse for inspection metadata (for example DataType enum
+   * labels) that must not feed Address Space Search results.
+   */
+  const browseForMetadata = async (request: OpcUaBrowseRequest): Promise<OpcUaBrowseResult | undefined> => {
+    if (browseRequests >= options.requestBudget) return undefined;
+    const currentSession = options.currentSession();
+    const generation = options.currentGeneration();
+    if (!currentSession) return undefined;
+    const delay =
+      lastShallowBrowseAt === undefined
+        ? 0
+        : Math.max(0, options.intervalMilliseconds - (options.clock.now().getTime() - lastShallowBrowseAt));
+    if (delay > 0) await new Promise<void>((resolve) => options.timers.setTimeout(resolve, delay));
+    if (options.currentSession() !== currentSession || options.currentGeneration() !== generation) return undefined;
+    if (
+      browseRequests >= options.requestBudget ||
+      (lastShallowBrowseAt !== undefined &&
+        options.clock.now().getTime() - lastShallowBrowseAt < options.intervalMilliseconds)
+    )
+      return undefined;
+    browseRequests += 1;
+    lastShallowBrowseAt = options.clock.now().getTime();
+    updateSearch((current) => ({ ...current, requests: browseRequests, coverage: "incomplete" }));
+    return currentSession.browse({ ...request, maxRequests: 1 });
+  };
+
   const search = async (query: string, candidates: SearchCandidate[] = []): Promise<SearchSnapshot> => {
     for (const candidate of candidates)
       indexSearchCandidate(indexed, { ...candidate, explicitBrowse: candidate.explicitBrowse ?? true });
@@ -298,5 +326,5 @@ export function createAddressSpace(options: AddressSpaceOptions): AddressSpace {
     return { results: [], coverage: "complete", requests: 0, budget: options.requestBudget };
   };
 
-  return { reset, stopPendingBrowse, lookup: (nodeId) => indexed.get(nodeId), browse, search };
+  return { reset, stopPendingBrowse, lookup: (nodeId) => indexed.get(nodeId), browse, browseForMetadata, search };
 }

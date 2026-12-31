@@ -153,7 +153,8 @@ describe("saved connection storage", () => {
     await expect(createFileSavedConnectionStore(directory)).resolves.toBeDefined();
   });
 
-  it("rejects a 101st record without rendering durable storage unreadable", async () => {
+  // This boundary test performs 100 sequential durable writes, including filesystem flushes.
+  it("rejects a 101st record without rendering durable storage unreadable", { timeout: 20_000 }, async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "ostudio-limit-"));
     const store = await createFileSavedConnectionStore(directory);
     for (let index = 0; index < 100; index++) await store.save({ ...connection, id: String(index) });

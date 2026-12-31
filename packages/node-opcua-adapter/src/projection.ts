@@ -1,4 +1,4 @@
-import { DataType, Int64ToBigInt, UInt64ToBigInt, VariantArrayType } from "node-opcua";
+import { DataType, EnumValueType, Int64ToBigInt, UInt64ToBigInt, VariantArrayType } from "node-opcua";
 import type { Variant } from "node-opcua";
 import type {
   OpcUaDataValue,
@@ -183,6 +183,14 @@ function projectScalar(value: unknown, dataType: DataType, context: ProjectionCo
           context,
           depth,
         ) as unknown as TransportValue;
+      }
+      return projectValue(value, depth, context);
+    case DataType.ExtensionObject:
+      if (value instanceof EnumValueType) {
+        const projected = projectValue(value, depth, context);
+        return projected && typeof projected === "object" && !Array.isArray(projected)
+          ? { ...projected, value: projectInt64(value.value, true) }
+          : projected;
       }
       return projectValue(value, depth, context);
     case DataType.Int64:
